@@ -151,11 +151,11 @@ describe("MCP draft parity fixes", () => {
     expect(byTask.ok).toBe(false);
     expect(byTask.issues.some((i: any) => i.level === "error" && i.rule === "graveyard.task-required")).toBe(true);
 
-    const byBranch = (await tool(env, "validate_draft", { path, content: missingContent, branch: "t/TASK-910045/052773" })).data!;
+    const byBranch = (await tool(env, "validate_draft", { path, content: missingContent, branch: "t/TASK-910045/053687" })).data!;
     expect(byBranch.ok).toBe(false);
     expect(byBranch.issues.some((i: any) => i.level === "error" && i.rule === "graveyard.task-required")).toBe(true);
 
-    const matched = (await tool(env, "validate_draft", { path, content: graveyardDraft(["task: TASK-910045"]), branch: "t/TASK-910045/052773" })).data!;
+    const matched = (await tool(env, "validate_draft", { path, content: graveyardDraft(["task: TASK-910045"]), branch: "t/TASK-910045/053687" })).data!;
     expect(matched.ok).toBe(true);
     expect(matched.issues.some((i: any) => i.rule === "graveyard.task-required" || i.rule === "record.task-mismatch")).toBe(false);
 
