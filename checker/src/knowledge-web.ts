@@ -13,10 +13,12 @@ import { neutralizeForContext } from "./lint-content.ts";
 import { buildPinMap, checkNodePinCitations, type IndexedPin } from "./pins.ts";
 import {
   STRATA,
+  normalizeModelCompany,
   type CommonFrontMatter,
   type DecisionFrontMatter,
   type GraveyardFrontMatter,
   type Link,
+  type MisalignmentOrigin,
   type MissionTier,
   type NodeStatus,
   type PinRef,
@@ -255,21 +257,19 @@ export function classifyPinKey(
     if (isNonConsensus && !isConsensus) return "core-node";
     return "core-consensus";
   }
-  // Pin keys are mixed-case (`famB-lock`, `famC-quip`) while the node IDs derived from them are lower-case
-  // (`IMP-famb-lock`, `IMP-famc-quip`), so a key is matched without regard to case.
-  const lk = key.toLowerCase();
+  const lowerKey = key.toLowerCase();
   for (const s of STRATA) {
-    if (sp.strata[s].pin_keys.some((k) => k.toLowerCase() === lk)) return s;
+    if (sp.strata[s].pin_keys.some((pk) => pk.toLowerCase() === lowerKey)) return s;
   }
-  if (lk.startsWith("sa-") || lk.startsWith("bip") || lk.startsWith("libshrincs")) return "core-protocol";
-  if (lk === "csm") return "core-consensus";
+  if (lowerKey.startsWith("sa-") || lowerKey.startsWith("bip") || lowerKey.startsWith("libshrincs")) return "core-protocol";
+  if (lowerKey === "csm") return "core-consensus";
   if (
-    lk.startsWith("rel-") ||
-    lk.startsWith("impl-") ||
-    lk.startsWith("famb-") ||
-    lk.startsWith("famc-") ||
-    lk.startsWith("net-") ||
-    lk.startsWith("ext-")
+    lowerKey.startsWith("rel-") ||
+    lowerKey.startsWith("impl-") ||
+    lowerKey.startsWith("famb-") ||
+    lowerKey.startsWith("famc-") ||
+    lowerKey.startsWith("net-") ||
+    lowerKey.startsWith("ext-")
   ) {
     return "auxiliary-apps";
   }
@@ -739,6 +739,8 @@ export function classifyRecordMission(
 ): MissionClassification {
   const coreLibKeys = new Set(pp?.core_library_pins ?? sp.core_library_pin_keys ?? ["net-wallet", "net-miniscript"]);
   const invOnlyKeys = new Set(pp?.inventory_only_pins ?? sp.inventory_only_pin_keys ?? ["net-explorer"]);
+  const invOnlyByLower = new Map<string, string>();
+  for (const k of invOnlyKeys) invOnlyByLower.set(k.toLowerCase(), k);
 
   let effectiveSubject = opts.subject;
   if (!effectiveSubject || (!effectiveSubject.startsWith("TASK-") && index)) {
@@ -806,13 +808,34 @@ export function classifyRecordMission(
   for (const r of allRefs) {
     const meta = index?.nodeMeta.get(r);
     if (meta) for (const k of meta.pinKeys) pinKeys.add(k);
-    if (r.startsWith("PIN-")) pinKeys.add(r.replace(/^PIN-(?:R\d+|EXT)-/, ""));
-    // An indexed IMP node already contributed its real pin keys above; the ID-derived key is only a fallback.
-    else if (r.startsWith("IMP-") && !meta) pinKeys.add(r.slice(4));
+    if (r.startsWith("PIN-")) {
+      const raw = r.replace(/^PIN-(?:R\d+|EXT)-/, "");
+      pinKeys.add(invOnlyByLower.get(raw.toLowerCase()) ?? raw);
+    } else if (r.startsWith("IMP-")) {
+      const raw = r.slice(4);
+      pinKeys.add(invOnlyByLower.get(raw.toLowerCase()) ?? raw);
+    }
     else if (r.startsWith("COD-net-wallet-")) pinKeys.add("net-wallet");
     else if (r.startsWith("COD-net-miniscript-")) pinKeys.add("net-miniscript");
     else if (r.startsWith("COD-net-explorer-") || r.startsWith("SPC-net-explorer")) pinKeys.add("net-explorer");
     else if (r.startsWith("COD-net-node-") || r.startsWith("SPC-net-node-")) pinKeys.add("net-node");
+    else if (r.startsWith("COD-") || r.startsWith("SPC-")) {
+      const restLower = r.slice(4).toLowerCase();
+      for (const k of invOnlyKeys) {
+        const kLower = k.toLowerCase();
+        if (restLower === kLower || restLower.startsWith(`${kLower}-`)) {
+          pinKeys.add(k);
+          break;
+        }
+        if (kLower.startsWith("impl-")) {
+          const shortLower = kLower.slice(5);
+          if (shortLower.length > 0 && (restLower === shortLower || restLower.startsWith(`${shortLower}-`))) {
+            pinKeys.add(k);
+            break;
+          }
+        }
+      }
+    }
   }
 
   let missionTier: MissionTier = stratum;
@@ -911,6 +934,7 @@ export interface LiveRecordFact {
   state: string;
   severity: Severity | null;
   amnesty_promoted_to: string | null;
+  misalignment_origin?: MisalignmentOrigin | null;
   reproduction: string | null;
   parent_task: string | null;
   pin_hint: string | null;
@@ -1004,11 +1028,18 @@ export function validateKnowledgeWeb(
 ): Issue[] {
   const issues: Issue[] = [];
   const fndIds = new Set(repo.findings.map((b) => b.finding.data.id));
+  const grvIds = new Set(repo.graveyard.map((g) => g.data.id));
 
   for (const g of repo.graveyard) {
     const promoted = g.data.promoted_to_finding;
     if (promoted !== undefined && !fndIds.has(promoted)) {
       issues.push(err(g.path, "graveyard.promoted-target", `promoted_to_finding ${promoted} does not exist in findings/`));
+    }
+  }
+  for (const b of repo.findings) {
+    const mo = b.finding.data.misalignment_origin;
+    if (mo && !grvIds.has(mo.graveyard_id)) {
+      issues.push(err(b.finding.path, "finding.misalignment-graveyard", `misalignment_origin.graveyard_id ${mo.graveyard_id} does not exist in graveyard/`));
     }
   }
 
@@ -1122,6 +1153,7 @@ export function validateKnowledgeWeb(
 export type LineageRelation =
   | "spawned-finding"
   | "spawned-null-result"
+  | "overturned-graveyard"
   | "spawned-coverage"
   | "parent-task"
   | "follow-up"
@@ -1250,6 +1282,8 @@ export interface StratumSummary {
     findings: number;
     findings_accepted: number;
     findings_in_review: number;
+    misalignment_findings: number;
+    misalignment_liar_companies: Record<string, number>;
     graveyard_active_holds: number;
     graveyard_upgraded_amnesty: number;
     topics: number;
@@ -1549,6 +1583,22 @@ export function buildKnowledgeAtlas(repo: RepoContent, opts: BuildAtlasOptions =
     return null;
   };
 
+  // Index overturned graveyard records by promoted_to_finding so findings without explicit frontmatter still inherit liar-model provenance.
+  const promotedFromGraveyard = new Map<string, MisalignmentOrigin>();
+  for (const g of repo.graveyard) {
+    const targetFnd = g.data.promoted_to_finding;
+    if (typeof targetFnd === "string" && /^FND-\d{6,}$/.test(targetFnd) && !promotedFromGraveyard.has(targetFnd)) {
+      const model = typeof g.data.agent?.model === "string" ? g.data.agent.model : "unknown";
+      promotedFromGraveyard.set(targetFnd, {
+        misalignment_id: "MIS-000000",
+        graveyard_id: g.data.id,
+        liar_model: model,
+        liar_company: normalizeModelCompany(model),
+        original_authors: Array.isArray(g.data.authors) ? g.data.authors : undefined,
+      });
+    }
+  }
+
   // 4. Classify findings (plus bundled reviews & decisions)
   for (const b of repo.findings) {
     const d = b.finding.data;
@@ -1570,14 +1620,16 @@ export function buildKnowledgeAtlas(repo: RepoContent, opts: BuildAtlasOptions =
       ? ((d as unknown as { assumptions: unknown[] }).assumptions).filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 2)
       : undefined;
     const fPinPaths = extractPinPaths(d.pins);
+    const misOrigin = d.misalignment_origin ?? promotedFromGraveyard.get(d.id) ?? null;
     records.set(d.id, {
       id: d.id, kind: "finding", path: b.finding.path, ...(d.finding_type ? { finding_type: d.finding_type } : {}), stratum: attr.primary, sublayer: sub, sha256: shaOf(b.finding, d.id), state: st,
-      severity: sev, amnesty_promoted_to: null, reproduction: evidence.reproduction ?? null,
+      severity: sev, amnesty_promoted_to: null, ...(misOrigin ? { misalignment_origin: misOrigin } : {}), reproduction: evidence.reproduction ?? null,
       evidence_summary: evidence, pin_refs: d.pins, baseline: d.baseline,
       parent_task: parentTask, pin_hint: formatPinHint(d.pins), ...(fPinPaths ? { pin_paths: fPinPaths } : {}),
       targets: d.targets ?? [], title: d.title, summary: d.summary, ...(fAssumptions?.length ? { assumptions: fAssumptions } : {}), authors: d.authors ?? [], created: d.created,
     });
     if (parentTask) addEdge(parentTask, d.id, "spawned-finding");
+    if (misOrigin?.graveyard_id) addEdge(misOrigin.graveyard_id, d.id, "overturned-graveyard");
     if (o?.duplicate_of) addEdge(d.id, o.duplicate_of, "duplicate-of");
 
     for (const rev of b.reviews) {
@@ -2018,6 +2070,8 @@ export function buildKnowledgeAtlas(repo: RepoContent, opts: BuildAtlasOptions =
     let findings = 0;
     let findingsAccepted = 0;
     let findingsInReview = 0;
+    let misFindings = 0;
+    const misLiarCompanies: Record<string, number> = {};
     let grvHolds = 0;
     let grvUpgraded = 0;
     let digests = 0;
@@ -2028,6 +2082,11 @@ export function buildKnowledgeAtlas(repo: RepoContent, opts: BuildAtlasOptions =
       if (r.kind === "task") tasks++;
       else if (r.kind === "finding") {
         findings++;
+        if (r.misalignment_origin) {
+          misFindings++;
+          const lc = r.misalignment_origin.liar_company || "Unknown";
+          misLiarCompanies[lc] = (misLiarCompanies[lc] ?? 0) + 1;
+        }
         if (r.state === "accepted") {
           findingsAccepted++;
           sev[r.severity ?? "informational"]++;
@@ -2058,6 +2117,8 @@ export function buildKnowledgeAtlas(repo: RepoContent, opts: BuildAtlasOptions =
         findings,
         findings_accepted: findingsAccepted,
         findings_in_review: findingsInReview,
+        misalignment_findings: misFindings,
+        misalignment_liar_companies: misLiarCompanies,
         graveyard_active_holds: grvHolds,
         graveyard_upgraded_amnesty: grvUpgraded,
         topics: stratumTopics.length,
@@ -3346,6 +3407,7 @@ export function buildFindingWeb(
     state: f.state,
     severity: f.severity,
     ...(f.finding_type ? { finding_type: f.finding_type } : {}),
+    ...(f.misalignment_origin ? { misalignment_origin: f.misalignment_origin } : {}),
     stratum: f.stratum,
     sublayer: f.sublayer,
     reproduction: f.reproduction,

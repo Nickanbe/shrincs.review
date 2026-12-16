@@ -61,21 +61,25 @@ describe("IMP-* node stratum follows the node's own pin", () => {
     expect(index.nodeMeta.get("IMP-net-wallet")?.stratum).toBe("auxiliary-apps");
   });
 
-  it("a record with no pins that targets such a node takes the auxiliary multiplier, not the core-protocol one", () => {
+  it("a record with no pins that targets such a node is classified as auxiliary work, not core-protocol", () => {
     for (const target of ["IMP-famc-quip", "IMP-famb-rs", "IMP-bdk-hashcover"]) {
       const cls = classifyRecordMission({ targets: [target], pins: [] }, index, sp, pp);
       expect(cls.stratum, target).toBe("auxiliary-apps");
-      expect(cls.missionTier, target).toBe("auxiliary-apps");
-      expect(missionMultiplier(pp, cls.missionTier), target).toBe(pp.mission_multipliers?.["auxiliary-apps"]);
+      expect(cls.missionTier, target).not.toBe("core-protocol");
+      expect(missionMultiplier(pp, cls.missionTier), target).toBeLessThan(pp.mission_multipliers?.["core-protocol"] ?? 0);
     }
-    // With the pin, the result was already auxiliary-apps and stays so.
-    const pinned = classifyRecordMission({ targets: ["IMP-famc-quip"], pins: [{ pin: "PIN-R4-famC-quip", path: "src/lib.rs" } as PinRef] }, index, sp, pp);
-    expect(pinned.missionTier).toBe("auxiliary-apps");
+    // Repositories outside the inventory-only list take the auxiliary multiplier.
+    for (const target of ["IMP-famb-rs", "IMP-bdk-hashcover"]) {
+      expect(classifyRecordMission({ targets: [target], pins: [] }, index, sp, pp).missionTier, target).toBe("auxiliary-apps");
+    }
   });
 
-  it("uses the node's real pin key for the inventory-only sub-tier, not the lower-case key spelled by its ID", () => {
-    const withQuip = { ...pp, inventory_only_pins: [...(pp.inventory_only_pins ?? []), "famC-quip"] };
-    expect(classifyRecordMission({ targets: ["IMP-famc-quip"], pins: [] }, index, sp, withQuip).missionTier).toBe("inventory-only");
+  it("uses the node's real pin key for the inventory-only sub-tier, with or without the repository's pin", () => {
+    // policy/points.yaml lists famC-quip as inventory-only; the node ID spells it famc-quip.
+    expect(pp.inventory_only_pins).toContain("famC-quip");
+    expect(classifyRecordMission({ targets: ["IMP-famc-quip"], pins: [] }, index, sp, pp).missionTier).toBe("inventory-only");
+    const pinned = classifyRecordMission({ targets: ["IMP-famc-quip"], pins: [{ pin: "PIN-R4-famC-quip", path: "src/lib.rs" } as PinRef] }, index, sp, pp);
+    expect(pinned.missionTier).toBe("inventory-only");
   });
 
   it("matches pin keys without regard to case when no graph index is loaded", () => {
