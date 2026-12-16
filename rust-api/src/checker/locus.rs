@@ -374,7 +374,15 @@ impl<'a> Strata<'a> {
             return first_pin().unwrap_or(Ok("auxiliary-apps"));
         }
         if let Some(key) = id.strip_prefix("IMP-") {
-            return Ok(self.classify_pin_key(key, "", ""));
+            // The node's own pin names its repository; the ID does not always spell the pin key (`IMP-bdk-hashcover` pins
+            // `PIN-EXT-ext-bdk-hashcover`). Path and symbol are left out so a multi-role repository keeps its
+            // repository-level stratum, as before.
+            let own_key = match pins.first() {
+                None => "",
+                Some(p) if p.get("pin").is_some_and(Value::is_string) => strip_pin(text(p, "pin")),
+                Some(_) => return broken(&format!("{id}: a pin has no pin ID")),
+            };
+            return Ok(self.classify_pin_key(if own_key.is_empty() { key } else { own_key }, "", ""));
         }
         if id.starts_with("SPC-") || id.starts_with("PRF-") {
             return Ok(pins.first().filter(|p| !text(p, "pin").is_empty()).map_or("core-protocol", |p| self.classify_pin(p)));
