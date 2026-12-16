@@ -255,18 +255,21 @@ export function classifyPinKey(
     if (isNonConsensus && !isConsensus) return "core-node";
     return "core-consensus";
   }
+  // Pin keys are mixed-case (`famB-lock`, `famC-quip`) while the node IDs derived from them are lower-case
+  // (`IMP-famb-lock`, `IMP-famc-quip`), so a key is matched without regard to case.
+  const lk = key.toLowerCase();
   for (const s of STRATA) {
-    if (sp.strata[s].pin_keys.includes(key)) return s;
+    if (sp.strata[s].pin_keys.some((k) => k.toLowerCase() === lk)) return s;
   }
-  if (key.startsWith("sa-") || key.startsWith("bip") || key.startsWith("libshrincs")) return "core-protocol";
-  if (key === "csm") return "core-consensus";
+  if (lk.startsWith("sa-") || lk.startsWith("bip") || lk.startsWith("libshrincs")) return "core-protocol";
+  if (lk === "csm") return "core-consensus";
   if (
-    key.startsWith("rel-") ||
-    key.startsWith("impl-") ||
-    key.startsWith("famB-") ||
-    key.startsWith("famC-") ||
-    key.startsWith("net-") ||
-    key.startsWith("ext-")
+    lk.startsWith("rel-") ||
+    lk.startsWith("impl-") ||
+    lk.startsWith("famb-") ||
+    lk.startsWith("famc-") ||
+    lk.startsWith("net-") ||
+    lk.startsWith("ext-")
   ) {
     return "auxiliary-apps";
   }
@@ -337,7 +340,11 @@ export function classifyCuratedNode(n: RecordFile<CommonFrontMatter>, sp: Strata
     return "auxiliary-apps";
   }
   if (id.startsWith("IMP-")) {
-    return classifyPinKey(id.replace(/^IMP-/, ""), "", sp);
+    // The node's own pin names its repository; the ID does not always spell the pin key (`IMP-bdk-hashcover` pins
+    // `PIN-EXT-ext-bdk-hashcover`). Path and symbol are left out so a multi-role repository keeps its repository-level
+    // stratum, as before.
+    const ownKey = pins[0]?.pin.replace(/^PIN-(?:R\d+|EXT)-/, "");
+    return classifyPinKey(ownKey || id.replace(/^IMP-/, ""), "", sp);
   }
   if (id.startsWith("SPC-") || id.startsWith("PRF-")) {
     const firstPin = pins[0]?.pin ?? "";
@@ -800,7 +807,8 @@ export function classifyRecordMission(
     const meta = index?.nodeMeta.get(r);
     if (meta) for (const k of meta.pinKeys) pinKeys.add(k);
     if (r.startsWith("PIN-")) pinKeys.add(r.replace(/^PIN-(?:R\d+|EXT)-/, ""));
-    else if (r.startsWith("IMP-")) pinKeys.add(r.slice(4));
+    // An indexed IMP node already contributed its real pin keys above; the ID-derived key is only a fallback.
+    else if (r.startsWith("IMP-") && !meta) pinKeys.add(r.slice(4));
     else if (r.startsWith("COD-net-wallet-")) pinKeys.add("net-wallet");
     else if (r.startsWith("COD-net-miniscript-")) pinKeys.add("net-miniscript");
     else if (r.startsWith("COD-net-explorer-") || r.startsWith("SPC-net-explorer")) pinKeys.add("net-explorer");
