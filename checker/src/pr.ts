@@ -41,6 +41,11 @@ const BRANCHES: [BranchKind, RegExp][] = [
 ];
 
 const leaseId = (n: string) => `LSE-${n.padStart(6, "0")}`;
+/** A record's `lease` value (`LSE-000012`, `LSE-12` or `12`) in the form branches use; undefined when it is neither. */
+const normalizeLeaseId = (v: string): string | undefined => {
+  const m = /^(?:LSE-)?(\d+)$/.exec(v.trim());
+  return m ? leaseId(String(Number(m[1]))) : undefined;
+};
 
 /** A `Task:` trailer value: a task ID, the unsolicited-finding task's literal ID, or `none`. */
 const TASK_TRAILER = new RegExp(`^(?:${SEQ("TASK")}|${UNSOLICITED_TASK}|none)$`);
@@ -532,7 +537,7 @@ const TASK_BOUND_RECORD_RE = /^(?:findings\/FND-[^/]+\/finding\.md|findings\/cov
  * A new finding, coverage or graveyard record answers the task of the branch it comes on. Its front-matter `task`
  * (and a graveyard `subject` naming a task) must be that task: settlement pays follow-up credit to the task's asker
  * and marks single-answer tasks answered from these fields, so pointing them at any other open task would retire it
- * or mint credit for it.
+ * or mint credit for it. Its front-matter `lease`, when present, must be the branch's lease (`record.lease-mismatch`).
  */
 export function checkRecordTaskBinding(branch: BranchInfo | undefined, files: PrFile[], contents: Record<string, string> | undefined): Issue[] {
   if (!branch?.task || !contents) return [];
@@ -564,6 +569,13 @@ export function checkRecordTaskBinding(branch: BranchInfo | undefined, files: Pr
       if (String(v) !== branch.task) {
         out.push(err(f.path, "record.task-mismatch", `this record names task ${String(v)}, but the branch is for ${branch.task}`));
       }
+    }
+    // The record's `lease` is bound the same way. The prior-work citation check (validate.ts) leaves out earlier
+    // records of the record's own lease, so a record naming another lease would be excused from citing that lease's
+    // records; follow-up credit also reads this field.
+    const namedLease = typeof data.lease === "string" || typeof data.lease === "number" ? normalizeLeaseId(String(data.lease)) : undefined;
+    if (branch.lease && namedLease && namedLease !== branch.lease) {
+      out.push(err(f.path, "record.lease-mismatch", `this record names lease ${String(data.lease)}, but the branch is for ${branch.lease}`));
     }
   }
   return out;
