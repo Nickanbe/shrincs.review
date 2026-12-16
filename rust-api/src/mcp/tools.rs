@@ -979,7 +979,7 @@ fn check_draft_link_types(ctx: &Ctx, c: &Corpus, path: &str, kind: &str, draft_i
 fn draft_branch_context(a: &Object) -> ToolResult<Option<BranchInfo>> {
     let task = text(a, "task");
     let Some(name) = text(a, "branch") else {
-        return Ok(task.map(|t| BranchInfo { kind: if t == "unsolicited-finding" { "finding" } else { "deliverable" }, task: Some(t.to_owned()) }));
+        return Ok(task.map(|t| BranchInfo { kind: if t == "unsolicited-finding" { "finding" } else { "deliverable" }, task: Some(t.to_owned()), lease: None }));
     };
     let Some(branch) = parse_branch(name) else { return refuse("branch: not a recognised PR branch (protocol 7.2)") };
     match task.filter(|t| branch.task.as_deref() != Some(*t)) {
