@@ -102,6 +102,8 @@ export interface AreaOptions {
   policy?: Partial<Policy>;
   excludedPinKeys?: readonly string[];
   excludedPathPrefixes?: readonly string[];
+  /** Optional maintainer usefulness signals per pin key from clean mirror forks (boosts useful areas, cools down noisy ones). */
+  mirrorUtilityByPin?: ReadonlyMap<string, { useful: number; not_useful: number }>;
 }
 
 /** Lines a pin's `lines` field covers ("16-25", "3,10-12"), or null when it names none (the whole file). */
@@ -188,10 +190,19 @@ export function rankAreas(repo: RepoContent, extra: AreaMention[] = [], opts: Ar
   const excludedPrefixes = (opts.excludedPathPrefixes ?? repPol?.excluded_path_prefixes ?? [])
     .map((p) => p.replace(/^\.?\/+/, "").toLowerCase())
     .filter(Boolean);
+  const currentPins = repo.pins.filter((p) => p.data.baseline === repo.baselineCurrent);
+  const hasCurrentPins = currentPins.length > 0;
   const out: Area[] = [];
   for (const n of repo.nodes) {
     const id = n.data.id;
     if (typeof id !== "string" || !kinds.includes(id.split("-")[0] as string) || n.data.deprecated || parents.has(id)) continue;
+    // Only current-baseline parts: an older node's line span and text describe an earlier baseline.
+    if (typeof n.data.baseline === "string" && n.data.baseline !== repo.baselineCurrent) continue;
+    // When the checkout carries pins for the current baseline, reject a node that still cites an earlier baseline's pin.
+    if (hasCurrentPins && (n.data.pins ?? []).some((p) => {
+      const pin = typeof p?.pin === "string" ? /^PIN-(R\d+|EXT)-/.exec(p.pin) : null;
+      return pin !== null && pin[1] !== "EXT" && pin[1] !== repo.baselineCurrent;
+    })) continue;
     if (excludedPinSet.size > 0) {
       if (id.startsWith("IMP-") && excludedPinSet.has(id.slice(4))) continue;
       if ((n.data.pins ?? []).some((p) => typeof p?.pin === "string" && excludedPinSet.has(pinKeyOf(p.pin)))) continue;
@@ -212,7 +223,22 @@ export function rankAreas(repo: RepoContent, extra: AreaMention[] = [], opts: Ar
       where, existing: [...(by.get(id) ?? [])].sort(),
     });
   }
-  return out.sort((a, b) => a.existing.length - b.existing.length || a.id.localeCompare(b.id));
+  const utilityScore = (a: Area): number => {
+    if (!opts.mirrorUtilityByPin || opts.mirrorUtilityByPin.size === 0) return a.existing.length;
+    let useful = 0;
+    let notUseful = 0;
+    for (const pinId of a.pins) {
+      const s = opts.mirrorUtilityByPin.get(pinKeyOf(pinId));
+      if (!s) continue;
+      useful += s.useful;
+      notUseful += s.not_useful;
+    }
+    if (useful === 0 && notUseful === 0) return a.existing.length;
+    // Bounded adjustment: boost areas with confirmed useful findings (lower rank score), cool down noisy areas (higher score).
+    const delta = Math.max(-3, Math.min(3, notUseful - useful));
+    return a.existing.length + delta;
+  };
+  return out.sort((a, b) => utilityScore(a) - utilityScore(b) || a.existing.length - b.existing.length || a.id.localeCompare(b.id));
 }
 
 /**

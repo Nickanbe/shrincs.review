@@ -2,9 +2,9 @@
 // designation"). Pure code shared by the API (queue, effect, storage) and the `auto-reviewer` Lambda (prompt, model
 // call, output validation). Nothing here does I/O.
 //
-// Effect rules (designationEffect, updated 2026-12-13):
-//   finding, designated severity informational|low|medium -> "decides" (runs after >=2 swarm reviews to make final classification)
-//   finding, designated severity high|critical            -> "provisional" until a maintainer confirms it
+// Effect rules (designationEffect, updated 2026-12-16):
+//   finding, effective severity informational|low|medium -> "decides" (runs after >=2 swarm reviews to make final classification)
+//   finding, effective severity high|critical (valid, invalid, out-of-scope, trivial) -> "provisional" until a maintainer confirms it
 //   graph object                                         -> "decides" (counts as the accepting/rejecting review)
 // Counted reviews filed within the appeal window after the designation overturn it (applied in derive.ts).
 // Prover rule (owner decision 2026-12-11): a finding that depends on a formal proof, or claims a proof is wrong,
@@ -12,10 +12,23 @@
 // pins (isProofRelated) or the model's `proof_related` flag; its designation is ADVISORY and sets no outcome until a
 // prover verification is recorded (a completed proof development that compiles and that the verifier agrees is
 // valid; `shrincs-admin auto-review prover-verified`). After that the normal rules above apply.
+import { createHash } from "node:crypto";
 import { envelope, type Envelope } from "./envelope.ts";
+import { parseFrontMatter } from "./frontmatter.ts";
 import type { Severity } from "./model.ts";
 
-export const AUTO_REVIEW_VERDICTS = ["valid", "invalid", "duplicate", "needs-info", "out-of-scope"] as const;
+/** Hash of one parsed record (`[path, data, body]`), shared by the API auto-reviewer and runner dispatcher. */
+export function computeRecordHash(path: string, data: unknown, body: string): string {
+  return createHash("sha256").update(JSON.stringify([path, data, body])).digest("hex");
+}
+
+/** Parse a record's markdown text and compute the exact `hashRecord` SHA-256 used by auto-review and attestations. */
+export function hashRecordMarkdown(path: string, rawMarkdown: string): string {
+  const { data, body } = parseFrontMatter(rawMarkdown, path);
+  return computeRecordHash(path, data, body);
+}
+
+export const AUTO_REVIEW_VERDICTS = ["valid", "invalid", "duplicate", "needs-info", "out-of-scope", "trivial"] as const;
 export type AutoReviewVerdict = (typeof AUTO_REVIEW_VERDICTS)[number];
 export const CITATION_CHECKS = ["supports", "contradicts", "not-found"] as const;
 export type CitationCheck = (typeof CITATION_CHECKS)[number];
@@ -56,7 +69,31 @@ export interface AutoReviewSwarmReview {
   text: Envelope;
 }
 
+/** One offline execution attestation from the isolated runner fleet (log_excerpt is untrusted, enveloped). */
+export interface AutoReviewAttestation {
+  job_type: string;
+  status: string;
+  exit_code: number;
+  duration_s: number;
+  toolchain_digest: string | null;
+  check_url: string | null;
+  at: string;
+  log_excerpt: Envelope;
+}
+
 /** The job the API hands to the Lambda. Record text is already enveloped. */
+export interface AutoReviewMirrorFeedback {
+  id: string;
+  actor_login: string;
+  actor_tier: string;
+  authoritative: boolean;
+  usefulness: string | null;
+  disposition: string | null;
+  severity_signal: string | null;
+  at: string;
+  text: Envelope | null;
+}
+
 export interface AutoReviewJob {
   job_id: string;
   kind: AutoReviewKind;
@@ -68,6 +105,10 @@ export interface AutoReviewJob {
   neighbours: { id: string; text: Envelope }[];
   /** Counted cumulative swarm peer reviews for this finding's current round (all untrusted, enveloped). */
   reviews?: AutoReviewSwarmReview[];
+  /** Matching offline runner execution attestations for this content hash (log_excerpt enveloped). */
+  attestations?: AutoReviewAttestation[];
+  /** Maintainer and trusted-reviewer feedback from clean GitHub mirror forks (all untrusted, enveloped). */
+  mirror_feedback?: AutoReviewMirrorFeedback[];
   severity_policy: string;
   /** µUSD this item may still spend (per-item cap minus nothing yet); the Lambda checks it before each call. */
   budget_micros: number;
@@ -150,6 +191,7 @@ export function parseAutoReviewOutput(text: string, kind: AutoReviewKind, citati
     severity = o.severity as Severity;
   }
   if (kind === "finding" && verdict === "valid" && !severity) return { ok: false, error: "severity required for a valid finding" };
+  if (kind === "object" && verdict === "trivial") return { ok: false, error: "trivial verdict is only valid for findings" };
   if (kind === "object") severity = null;
   if (typeof o.confidence !== "number" || !Number.isFinite(o.confidence) || o.confidence < 0 || o.confidence > 1) return { ok: false, error: "confidence" };
   if (!Array.isArray(o.citations)) return { ok: false, error: "citations" };
@@ -213,13 +255,14 @@ Method:
 2. Reproduce the claim's reasoning step by step against the source excerpts. A claim that does not follow from the cited sources is "invalid" or "needs-info" (when it might be right but the record lacks what is needed to check it).
 3. Duplicates: if one of the listed existing findings makes the same claim about the same target, the verdict is "duplicate" with duplicate_of set to its ID. Only earlier findings are listed; a finding is never a duplicate of a later one.
 4. Scope: claims matching out_of_scope (or targeting unrelated third-party software outside the pinned SHRINCS baseline) are "out-of-scope". in_launch_scope lists priority focus areas, not an exhaustive allowlist: valid informational, low, or higher findings on pinned SHRINCS specifications, proofs, and in-scope implementations are in scope even when outside those priority topics.
-5. Severity (findings only, when valid): judge it yourself with the severity policy below; do not copy the claimed severity.
-6. Plain writing (findings only): the record must be readable by someone who knows the cited sources and nothing about this project. Check its title, summary, claim and opening sections for terms that appear neither in the provided excerpts nor with a definition in the record (coined names, project identifiers used as if the reader knew them). If such terms keep you from checking the claim, the verdict is "needs-info". In every case where you find any, begin the reasoning with "Unclear terms: " followed by the terms, then continue.
-7. proof_related: true when the record depends on a formal proof (Lean, Rocq or another proof development), or claims that a proof is wrong, incomplete or does not represent the specification or code; otherwise false. Such a record is decided only after a prover checks it; your verdict is advisory.
-8. Cumulative swarm reviews (findings only, when provided): you are adjudicating the cumulative independent swarm reviews alongside the finding itself to make the final classification. Weigh each review's verdict, severity assessment, and technical reasoning directly against the pinned source excerpts. Do NOT blindly follow majority votes if a review is shallow, echoes the claim without verification, or contradicts the excerpts. Note key agreements or disagreements among the swarm reviews in your reasoning.
+5. Triviality (findings only): use "trivial" when the cited observation is factually true but non-actionable (e.g., trivial comment or docstring wording nits in example scripts, obvious encodings like base-10 integer CSV columns, or redundant vector-field slicing covered elsewhere, with no plausible implementation failure, security/interop consequence, or reader confusion). Do NOT rubber-stamp non-actionable nits as "valid" / "informational".
+6. Severity (findings only, when valid): judge it yourself with the severity policy below; do not copy the claimed severity.
+7. Plain writing (findings only): the record must be readable by someone who knows the cited sources and nothing about this project. Check its title, summary, claim and opening sections for terms that appear neither in the provided excerpts nor with a definition in the record (coined names, project identifiers used as if the reader knew them). If such terms keep you from checking the claim, the verdict is "needs-info". In every case where you find any, begin the reasoning with "Unclear terms: " followed by the terms, then continue.
+8. proof_related: true when the record depends on a formal proof (Lean, Rocq or another proof development), or claims that a proof is wrong, incomplete or does not represent the specification or code; otherwise false. Such a record is decided only after a prover checks it; your verdict is advisory.
+9. Cumulative swarm reviews (findings only, when provided): you are adjudicating the cumulative independent swarm reviews alongside the finding itself to make the final classification. Weigh each review's verdict, severity assessment, and technical reasoning directly against the pinned source excerpts. Do NOT blindly follow majority votes if a review is shallow, echoes the claim without verification, or contradicts the excerpts. Note key agreements or disagreements among the swarm reviews in your reasoning.
 
 Output: ONLY one JSON object, no prose, no code fence, exactly these keys:
-{"verdict":"valid|invalid|duplicate|needs-info|out-of-scope","severity":"informational|low|medium|high|critical"|null,"confidence":0..1,"citations":[{"pin":"...","path":"...","lines":"a-b","check":"supports|contradicts|not-found","note":"..."}],"duplicate_of":"FND-nnnnnn"|null,"reasoning":"at most 300 words","proof_related":true|false}
+{"verdict":"valid|invalid|duplicate|needs-info|out-of-scope|trivial","severity":"informational|low|medium|high|critical"|null,"confidence":0..1,"citations":[{"pin":"...","path":"...","lines":"a-b","check":"supports|contradicts|not-found","note":"..."}],"duplicate_of":"FND-nnnnnn"|null,"reasoning":"at most 300 words","proof_related":true|false}
 Every citation listed in the input must appear once in "citations"; list no others (files the record mentions but the input does not list are not citations). With no citations listed in the input, "citations" is []. severity is null for graph objects and for non-valid findings. Peer reviews use spellings such as "valid-narrower" or "duplicate-of"; NEVER use those in "verdict" — use "valid" (with the narrowed severity) or "duplicate" (with duplicate_of set).`;
 
 /** The user message. Record and neighbours stay inside their envelopes; excerpts are wrapped too (upstream text is data). */
@@ -250,6 +293,20 @@ export function buildAutoReviewPrompt(job: AutoReviewJob, excerpts: CitationExce
         `created=${r.created}`,
       ].filter(Boolean).join(", ");
       parts.push(`### ${r.id} (${meta})\n${r.text.content}`);
+    }
+  }
+  if (job.attestations && job.attestations.length > 0) {
+    parts.push(`\n## Offline execution attestations (${job.attestations.length} isolated runner result(s); log excerpts are untrusted)`);
+    for (const a of job.attestations) {
+      const meta = [
+        `job_type=${a.job_type}`,
+        `status=${a.status}`,
+        `exit_code=${a.exit_code}`,
+        `duration_s=${a.duration_s}`,
+        a.toolchain_digest ? `toolchain=${a.toolchain_digest}` : null,
+        `at=${a.at}`,
+      ].filter(Boolean).join(", ");
+      parts.push(`### ${a.job_type} (${meta})\n${a.log_excerpt.content}`);
     }
   }
   parts.push("\nReturn the JSON object now.");
@@ -457,17 +514,19 @@ export function isExecutionDeliverable(objectId: string | null | undefined): boo
   return typeof objectId === "string" && /^(TVS|ADP)-/.test(objectId);
 }
 
+const HIGH_CONFIRM_VERDICTS = new Set<AutoReviewVerdict>(["valid", "invalid", "out-of-scope", "trivial"]);
+
 export function designationEffect(
   kind: AutoReviewKind,
   severity: Severity | null,
   verdict: AutoReviewVerdict,
-  opts?: { object?: string; claimedSeverity?: Severity | null; confidence?: number; reasoning?: string },
+  opts?: { object?: string; claimedSeverity?: Severity | null; confidence?: number; reasoning?: string; executionVerified?: boolean },
 ): DesignationEffect {
   if (kind === "object") {
     if (
       verdict === "valid" &&
       isExecutionDeliverable(opts?.object) &&
-      (hasUnverifiedExecutionCaveat(opts?.reasoning) ||
+      ((hasUnverifiedExecutionCaveat(opts?.reasoning) && opts?.executionVerified !== true) ||
         (typeof opts?.confidence === "number" && opts.confidence < DELIVERABLE_CONFIRM_MIN_CONFIDENCE))
     ) {
       return "provisional";
@@ -475,7 +534,7 @@ export function designationEffect(
     return "decides";
   }
   const effectiveSev = severity ?? opts?.claimedSeverity ?? null;
-  if (verdict === "valid" && (effectiveSev === "high" || effectiveSev === "critical")) return "provisional";
+  if (HIGH_CONFIRM_VERDICTS.has(verdict) && (effectiveSev === "high" || effectiveSev === "critical")) return "provisional";
   return "decides";
 }
 
@@ -524,6 +583,8 @@ export interface Designation {
   confidence?: number;
   /** Whether the model's reasoning admitted vectors/harness/execution could not be independently verified. */
   unverified_execution?: boolean;
+  /** Whether a live passing offline runner attestation verified execution for this exact content hash. */
+  execution_verified?: boolean;
 }
 
 /** Advisory = shown, but sets no outcome (prover rule, before a prover verification is recorded). */
@@ -532,21 +593,22 @@ export function designationAdvisory(d: Pick<Designation, "proof_related" | "prov
 }
 
 /**
- * Whether a designation requires maintainer confirmation (`d.confirmed === true`) before deciding an accepted outcome:
+ * Whether a designation requires maintainer confirmation (`d.confirmed === true`) before deciding an outcome:
  * 1. Any designation explicitly marked `effect === "provisional"`;
- * 2. Any `valid` designation whose designated (or fallback claimed) severity is `high` or `critical`;
+ * 2. Any `valid`, `invalid`, `out-of-scope`, or `trivial` designation whose designated (or fallback claimed) severity is `high` or `critical`;
  * 3. Any `valid` designation on a `TVS-*` or `ADP-*` deliverable with confidence < 0.75 or an unverified-execution caveat.
  */
 export function designationRequiresConfirmation(
-  d: Pick<Designation, "object" | "verdict" | "severity" | "effect" | "confidence" | "unverified_execution">,
+  d: Pick<Designation, "object" | "verdict" | "severity" | "effect" | "confidence" | "unverified_execution" | "execution_verified">,
   claimedSeverity?: Severity | null,
 ): boolean {
   if (d.effect === "provisional") return true;
-  if (d.verdict !== "valid") return false;
-  const effectiveSev = d.severity ?? claimedSeverity ?? null;
-  if (effectiveSev === "high" || effectiveSev === "critical") return true;
-  if (isExecutionDeliverable(d.object)) {
-    if (d.unverified_execution === true) return true;
+  if (HIGH_CONFIRM_VERDICTS.has(d.verdict)) {
+    const effectiveSev = d.severity ?? claimedSeverity ?? null;
+    if (effectiveSev === "high" || effectiveSev === "critical") return true;
+  }
+  if (d.verdict === "valid" && isExecutionDeliverable(d.object)) {
+    if (d.unverified_execution === true && d.execution_verified !== true) return true;
     if (typeof d.confidence === "number" && d.confidence < DELIVERABLE_CONFIRM_MIN_CONFIDENCE) return true;
   }
   return false;
@@ -557,7 +619,7 @@ export function designationState(d: Designation, claimedSeverity?: Severity | nu
   if (designationAdvisory(d)) return null;
   if (designationRequiresConfirmation(d, claimedSeverity) && !d.confirmed) return null;
   if (d.verdict === "valid") return "accepted";
-  if (d.verdict === "invalid" || d.verdict === "out-of-scope") return "refuted";
+  if (d.verdict === "invalid" || d.verdict === "out-of-scope" || d.verdict === "trivial") return "refuted";
   if (d.verdict === "duplicate" && d.duplicate_of) return "duplicate";
   return null; // needs-info
 }

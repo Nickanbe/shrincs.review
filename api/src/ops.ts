@@ -1,5 +1,7 @@
 // Profile, reports, ledger, admin controls, badge actions and internal (HMAC) operations.
 import { applyResult } from "./autoreview.ts";
+import { recordExecutionAttestation } from "./attestations.ts";
+import { recordMirrorFeedback, recordMirrorPublished } from "./mirror-feedback.ts";
 import type { HeldIdsResult, LeaseVerifyResult, QuotaResult } from "@shrincs/checker/internal-dto";
 import { verifyInternal } from "@shrincs/checker/internal-hmac";
 import { Effect } from "effect";
@@ -924,6 +926,8 @@ export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: st
     }
     case "auto-review.result":
       return applyResult(ctx, ev, requestId);
+    case "execution.attested":
+      return recordExecutionAttestation(ctx, ev, requestId);
     case "question.needs-expert": {
       const object = String(ev.object);
       runSqlSync(
@@ -952,6 +956,10 @@ export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: st
       });
       return { recorded: true };
     }
+    case "mirror.published":
+      return recordMirrorPublished(ctx, ev, requestId);
+    case "mirror.feedback":
+      return recordMirrorFeedback(ctx, ev, requestId);
     default:
       throw new ApiError("invalid-input", `unknown event type ${String(type)}`);
   }

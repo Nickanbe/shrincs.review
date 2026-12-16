@@ -1,5 +1,6 @@
 // The live-state snapshot the task API exports (REQ-604, REQ-612, REQ-1303) and the site renders.
 // Contract between api/ (producer: GET /api/v1/snapshot and data/api-manifest.json) and site/ (consumer at build time).
+import type { AutoReviewVerdict } from "./auto-review.ts";
 import type { ResearchBoard, ResearchCouncil } from "./research-whiteboard.ts";
 import type { Envelope } from "./envelope.ts";
 import type { FollowUpView } from "./follow-ups.ts";
@@ -186,6 +187,44 @@ export interface GuardrailStats {
   held: GuardrailHeldTask[];
 }
 
+export interface SnapshotMirrorPublication {
+  finding_id: string;
+  mirror_key: string;
+  mirror_repo: string;
+  kind: "issue" | "draft-pr" | "fix-pr";
+  github_number: number;
+  github_url: string;
+  branch: string | null;
+  pinned_commit: string;
+  state: "open" | "closed" | "merged";
+  published_at: string;
+  updated_at: string;
+}
+
+export interface SnapshotMirrorFeedbackEntry {
+  id: string;
+  finding_id: string;
+  mirror_key: string;
+  mirror_repo: string;
+  github_number: number;
+  actor_github_id: number;
+  actor_login: string;
+  actor_tier: "upstream_maintainer" | "implementer" | "shrincs_maintainer" | "trusted" | "community";
+  authoritative: boolean;
+  usefulness: "useful" | "not-useful" | "needs-info" | null;
+  disposition: "confirmed" | "already-fixed" | "intended-behavior" | "noise" | "invalid" | "needs-repro" | null;
+  severity_signal: "lower" | "higher" | null;
+  body: Envelope | null;
+  labels: string[];
+  second_look_task: string | null;
+  created_at: string;
+}
+
+export interface SnapshotMirrors {
+  publications: SnapshotMirrorPublication[];
+  feedback: SnapshotMirrorFeedbackEntry[];
+}
+
 export interface ApiSnapshot {
   schema: "shrincs-api-snapshot/1";
   generated_at: string;
@@ -210,6 +249,8 @@ export interface ApiSnapshot {
   guardrails?: GuardrailStats;
   /** Automatic AI designations (ADR 0035). Public; additive; absent in older snapshots. */
   designations?: SnapshotDesignation[];
+  /** Signed offline runner execution attestations. Public; additive; absent in older snapshots. */
+  execution_attestations?: SnapshotExecutionAttestation[];
   /** Questions put to the swarm through POST /api/v1/questions (ADR 0039). Public; additive; absent in older snapshots. */
   questions?: SnapshotQuestion[];
   /**
@@ -222,6 +263,8 @@ export interface ApiSnapshot {
    * automatic review and do not settle a finding on their own). Additive; absent in older snapshots.
    */
   require_final_auto_review?: boolean;
+  /** Clean organizational mirror publications and maintainer/trusted feedback (additive; absent in older snapshots). */
+  mirrors?: SnapshotMirrors;
 }
 
 export interface SnapshotEscalationClosed {
@@ -248,10 +291,24 @@ export function requireFinalAutoReviewFromSnapshot(snapshot: { require_final_aut
   return Array.isArray(snapshot.designations) && snapshot.designations.some((d) => d && typeof (d as { object?: unknown }).object === "string");
 }
 
+export interface SnapshotExecutionAttestation {
+  object: string;
+  content_hash: string;
+  job_type: string;
+  status: "passed" | "failed" | "skipped" | "timeout" | "error";
+  exit_code: number;
+  duration_s: number;
+  toolchain_digest: string | null;
+  log_excerpt: string;
+  check_url: string | null;
+  at: string;
+  delivery_key: string;
+}
+
 export interface SnapshotDesignation {
   object: string;
   kind: "finding" | "object";
-  verdict: "valid" | "invalid" | "duplicate" | "needs-info" | "out-of-scope";
+  verdict: AutoReviewVerdict;
   severity: string | null;
   confidence: number;
   duplicate_of: string | null;

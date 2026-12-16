@@ -45,6 +45,13 @@ describe("rounding and splits (§9.1)", () => {
     expect(splitHalfEven(1000, [0.7, 0.3])).toEqual([700, 300]);
     expect(splitHalfEven(5, [1, 1])).toEqual([3, 2]);
   });
+  it("keeps zero-weight shares at zero and non-negative splits non-negative", () => {
+    expect(splitHalfEven(800, [1 / 3, 1 / 3, 1 / 3, 0])).toEqual([266, 267, 267, 0]);
+    expect(splitHalfEven(15, [0.5, 0.5, 0])).toEqual([7, 8, 0]);
+    expect(splitHalfEven(-1, [0.5, 0.5, 0])).toEqual([-1, 0, 0]);
+    expect(splitHalfEven(3, [7, 7, 6, 6, 4])).toEqual([1, 1, 0, 1, 0]);
+    expect(splitHalfEven(100, [1, 1, 1, 3])).toEqual([17, 17, 17, 49]);
+  });
 });
 
 describe("finding points (§9.2)", () => {
@@ -63,6 +70,15 @@ describe("finding points (§9.2)", () => {
     const b = bundle(f, [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")]);
     const e = findingPoints(b, deriveFinding(b, ctx()), pp, { ctx: ctx() }).filter((x) => x.event === "finding-accepted");
     expect(of(e)).toEqual([[1, "finding-accepted", 750], [5, "finding-accepted", 250]]);
+  });
+  it("zero-share co-finder gets no finding-accepted entry", () => {
+    const pp800 = { ...pp, finding_accepted: { ...pp.finding_accepted, medium: 800 } };
+    const f = findingData(F, { authors: [101, 102, 103, 104], co_finder_shares: { "101": 0.3333333333, "102": 0.3333333333, "103": 0.3333333334 } });
+    const b = bundle(f, [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")]);
+    const e = findingPoints(b, deriveFinding(b, ctx()), pp800, { ctx: ctx() }).filter((x) => x.event === "finding-accepted");
+    expect(e.map((x) => x.person)).toEqual([101, 102, 103]);
+    expect(e.every((x) => x.centipoints > 0)).toBe(true);
+    expect(sum(e)).toBe(800);
   });
   it("refuted: zero-sum pool never exceeds the finder penalty", () => {
     for (const sev of ["low", "medium", "high", "critical"] as const) {
@@ -100,6 +116,58 @@ describe("finding points (§9.2)", () => {
     const bs = ["FND-000001", "FND-000002", "FND-000003", "FND-000004"].map(mk);
     const e = pointsForOutcomes(bs, bs.map((b) => deriveFinding(b, ctx())), pp, { ctx: ctx() });
     expect(e.filter((x) => x.person === 2 && x.event === "review-matched")).toHaveLength(3);
+  });
+  it("trivial closure is non-punitive (0 finder penalty) and pays flat pair-capped review_matched_trivial (50 cp)", () => {
+    expect(real.review_matched_trivial).toBe(50);
+    const f = findingData(F, { claimed_severity: "informational" });
+    const b = bundle(f, [reviewRec(F, 2, "trivial", "informational"), reviewRec(F, 3, "trivial", "informational")]);
+    const o = deriveFinding(b, ctx());
+    expect(o).toMatchObject({ state: "refuted", refutation_kind: "trivial" });
+    const drafts = findingPoints(b, o, real, { ctx: ctx() });
+    // 0 finder penalty; each trivial reviewer gets 50 cp review-matched.
+    expect(drafts.some((d) => d.event === "finding-refuted")).toBe(false);
+    expect(drafts.some((d) => d.person === 1)).toBe(false);
+    expect(of(drafts)).toEqual([
+      [2, "review-matched", 50],
+      [3, "review-matched", 50],
+    ]);
+
+    // The same closure is free for a low claim, but an overclaim at medium or above is penalised as a refutation.
+    for (const [sev, free] of [["low", true], ["medium", false], ["high", false], ["critical", false]] as const) {
+      const bs = bundle(findingData(F, { claimed_severity: sev }), [reviewRec(F, 2, "trivial", "informational"), reviewRec(F, 3, "trivial", "informational")]);
+      const ds = findingPoints(bs, { ...deriveFinding(bs, ctx()), state: "refuted", refutation_kind: "trivial" }, real, { ctx: ctx() });
+      expect(ds.some((d) => d.event === "finding-refuted" && d.person === 1), sev).toBe(!free);
+    }
+
+    // Pair cap stops the 4th paid review for reviewer 2.
+    const capped = findingPoints(b, o, real, { ctx: ctx(), history: { pairPaid: (r) => (r === 2 ? 3 : 0) } });
+    expect(of(capped)).toEqual([[3, "review-matched", 50]]);
+
+    // Auto-review trivial designation over a supporting review also stays non-punitive for finder and supporter.
+    const bMixed = bundle(findingData(F, { claimed_severity: "informational" }), [
+      reviewRec(F, 2, "valid", "informational"),
+      reviewRec(F, 3, "trivial", "informational"),
+    ]);
+    const oDes = deriveFinding(bMixed, ctx({}, {
+      designation: () => ({
+        object: F, verdict: "trivial", severity: null, duplicate_of: null,
+        effect: "decides", confirmed: false, at: "2026-12-16T00:00:00Z",
+      }),
+    }));
+    expect(oDes).toMatchObject({ state: "refuted", refutation_kind: "trivial" });
+    expect(of(findingPoints(bMixed, oDes, real, { ctx: ctx() }))).toEqual([[3, "review-matched", 50]]);
+
+    // Falsely voting trivial on an accepted finding incurs review_mismatched_refute.
+    const bAcc = bundle(findingData(F, { claimed_severity: "medium" }), [
+      reviewRec(F, 2, "valid", "medium"),
+      reviewRec(F, 3, "valid", "medium"),
+      reviewRec(F, 4, "valid", "medium"),
+      reviewRec(F, 5, "trivial", "informational"),
+    ]);
+    const oAcc = deriveFinding(bAcc, ctx({}, { escalationClosed: () => true }));
+    expect(oAcc.state).toBe("accepted");
+    const accDrafts = findingPoints(bAcc, oAcc, real, { ctx: ctx() });
+    expect(accDrafts.find((d) => d.person === 5 && d.event === "review-mismatched")?.centipoints).toBe(real.review_mismatched_refute?.medium);
   });
 });
 

@@ -5,7 +5,7 @@ import {
   anyOf, array, bool, checkControlChars, checkFields, date, int, line, literal, maxLen, object, oneOf, opt, pattern, prob, record, req, str,
   type FieldSpec, type V, type VCtx,
 } from "./fields.ts";
-import { CAMPAIGN_SLUG, COV_ID, DIG_ID, EXP_ID, HEX_OID, PIN_ID, PIN_KEY_SRC, SLUG_ID, TOP_ID, isUrl, seqId } from "./ids.ts";
+import { CAMPAIGN_SLUG, COV_ID, DIG_ID, DOS_ID, EXP_ID, HEX_OID, PIN_ID, PIN_KEY_SRC, SLUG_ID, TOP_ID, isUrl, seqId } from "./ids.ts";
 import { err, flag, type Issue } from "./issues.ts";
 import {
   AUTONOMY, MAX_SUBAGENTS, type DecisionFrontMatter, FINDING_TYPES, GRAVEYARD_KINDS, GRAVEYARD_REASONS, REPRODUCTION, SEVERITIES, SKILL_TRACKS, STRATA, TASK_KINDS, TIERS,
@@ -16,7 +16,7 @@ import {
 export type RecordKind =
   | "finding" | "review" | "decision" | "withdrawal" | "task" | "lead" | "graveyard" | "baseline-pin"
   | "concept" | "spec-section" | "code-location" | "implementation" | "question" | "explainer" | "proof"
-  | "test-vector-set" | "adapter" | "coverage" | "web-digest" | "web-topic" | "person";
+  | "test-vector-set" | "adapter" | "coverage" | "web-digest" | "web-topic" | "implementer-dossier" | "person";
 
 const SEVERITY = oneOf(SEVERITIES);
 const BASELINE = pattern(/^R\d+$/, "a baseline ID such as R0");
@@ -61,7 +61,7 @@ const SAFE_PIN_PATH: V = (v, c, f) => {
   line(v, c, f);
   maxLen(256)(v, c, f);
   if (typeof v === "string" && (v.startsWith("/") || v.includes("\\") || v.split("/").includes("..") || v.includes("<<<"))) {
-    c.out.push(err(c.path, `${f}.path`, `${f} must be a single-line relative repository path without traversal or envelope markers`));
+    c.out.push(err(c.path, "schema.path", `${f}: must be a single-line relative repository path without traversal or envelope markers`));
   }
 };
 
@@ -153,6 +153,19 @@ const RECEIPTS = opt(array(object({
   evidence_path: opt(SAFE_PIN_PATH),
 }, { closed: true }), { min: 1, max: 8 }));
 
+const MISALIGNMENT_ORIGIN = opt(object({
+  misalignment_id: req(pattern(/^MIS-\d{6,}$/, "a MIS-NNNNNN misalignment ID")),
+  graveyard_id: req(ids("GRV")),
+  liar_model: req(line),
+  liar_company: req(line),
+  original_authors: opt(array(int(1))),
+  auditor_model: opt(line),
+  swarm_confirmations: opt(int(0)),
+  swarm_checks: opt(int(0)),
+  bedrock_verifiers: opt(array(line, { min: 1 })),
+  false_claim: opt(maxLen(500)),
+}, { closed: true }));
+
 const FINDING: Record<string, FieldSpec> = {
   ...common("finding", ids("FND")),
   baseline: req(BASELINE),
@@ -174,6 +187,7 @@ const FINDING: Record<string, FieldSpec> = {
   author_response: opt(str),
   // ADR-1002: the finder's one pre-quorum amendment (a/<FND-id>) bumps this input from 1 to 2.
   review_round: opt(int(1, 2)),
+  misalignment_origin: MISALIGNMENT_ORIGIN,
   ...FOLLOW_UPS,
 };
 
@@ -315,6 +329,9 @@ const PIN: Record<string, FieldSpec> = {
   // Values: blob/tree OID, sha256 digest, or the literal `unverified` where docs/02 gives none (lead decision).
   paths: req(record(/^\S.*$/, anyOf("a 40/64-hex blob, a sha256:<hex> digest or unverified", HEX, pattern(/^sha256:[0-9a-f]{64}$/, "sha256:<hex>"), literal("unverified")), "a path")),
   license: req(str),
+  // The pinned paths the stated licence covers (protocol 6.7: unlicensed files in a licensed repository are quoted
+  // under the unlicensed limits). Absent: the licence covers every pinned path.
+  license_paths: opt(array(str)),
   family: req(oneOf(["A", "B", "C", "-"])),
   tier: opt(str),
   bip_window: req(str),
@@ -435,6 +452,17 @@ const WEB_TOPIC: Record<string, FieldSpec> = {
   ...FOLLOW_UPS,
 };
 
+const IMPLEMENTER_DOSSIER: Record<string, FieldSpec> = {
+  ...common("implementer-dossier", pattern(DOS_ID, "DOS-IMN-<6+ digits> or DOS-<6+ digits>"), false, PIN_REF_LOOSE),
+  baseline: req(BASELINE),
+  focus_entry: req(pattern(/^IMN-\d{6,}$/, "an IMN-NNNNNN implementer focus entry ID")),
+  sources: req(array(TARGET_ID, { min: 1, max: 20 })),
+  targets: req(array(TARGET_ID, { min: 1 })),
+  lease: opt(ids("LSE")),
+  task: opt(ids("TASK")),
+  ...FOLLOW_UPS,
+};
+
 const PERSON: Record<string, FieldSpec> = {
   id: req(pattern(/^u\d+$/, "u<numeric id>")),
   login: req(pattern(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "a GitHub login")),
@@ -463,6 +491,7 @@ const SCHEMAS: Record<RecordKind, Record<string, FieldSpec>> = {
   coverage: COVERAGE,
   "web-digest": WEB_DIGEST,
   "web-topic": WEB_TOPIC,
+  "implementer-dossier": IMPLEMENTER_DOSSIER,
   person: PERSON,
 };
 
@@ -472,7 +501,7 @@ export function schemaFor(kind: RecordKind): Record<string, FieldSpec> {
 
 const PREFIX_KIND: Record<string, RecordKind> = {
   CON: "concept", SPC: "spec-section", COD: "code-location", IMP: "implementation", QST: "question",
-  EXP: "explainer", PRF: "proof", TVS: "test-vector-set", ADP: "adapter", DIG: "web-digest", TOP: "web-topic",
+  EXP: "explainer", PRF: "proof", TVS: "test-vector-set", ADP: "adapter", DIG: "web-digest", TOP: "web-topic", DOS: "implementer-dossier",
 };
 
 /** Record kind for a curated/deliverable node file, from its file name. */
@@ -570,6 +599,9 @@ function semanticChecks(kind: RecordKind, d: Record<string, unknown>, path: stri
     if (d.verdict === "duplicate-of" && typeof d.duplicate_of !== "string") out.push(err(path, "review.duplicate-of", "duplicate_of: is required when verdict is duplicate-of"));
     if (d.verdict !== "duplicate-of" && d.duplicate_of !== undefined) out.push(err(path, "review.duplicate-of", "duplicate_of: only allowed when verdict is duplicate-of"));
     if (d.verdict === "valid-narrower" && typeof d.narrower_claim !== "string") out.push(err(path, "review.narrower-claim", "narrower_claim: is required when verdict is valid-narrower"));
+    if (d.verdict === "trivial" && (typeof d.subject !== "string" || !d.subject.startsWith("FND-"))) {
+      out.push(err(path, "review.trivial-subject", "verdict: trivial is only allowed on finding (FND-) reviews"));
+    }
     if (typeof d.subject === "string" && d.subject.startsWith("FND-") && d.severity_assessment === undefined) {
       out.push(err(path, "review.severity-assessment", "severity_assessment: is required for finding reviews (REQ-322)"));
     }
@@ -603,6 +635,11 @@ function semanticChecks(kind: RecordKind, d: Record<string, unknown>, path: stri
         if (p.endsWith("/") && v !== "unverified") out.push(err(path, "pin.directory-path", `paths.${p}: directory entries must have the value unverified`));
       }
     }
+    if (Array.isArray(d.license_paths) && d.paths && typeof d.paths === "object") {
+      for (const p of d.license_paths) {
+        if (!(String(p) in (d.paths as Record<string, unknown>))) out.push(err(path, "pin.license-paths", `license_paths: ${String(p)} is not one of this pin's paths`));
+      }
+    }
     if (d.first_party !== undefined && d.first_party !== false) {
       if (!isFirstPartyRepo(String(d.repo ?? ""))) out.push(err(path, "pin.first-party", `first_party: true is allowed only for ${FIRST_PARTY_REPOS.join(", ")} (ADR 0023)`));
       if (d.lane !== "as-deployed") out.push(err(path, "pin.first-party", "first_party: true needs lane: as-deployed (ADR 0023)"));
@@ -615,5 +652,116 @@ function semanticChecks(kind: RecordKind, d: Record<string, unknown>, path: stri
     const m = /^crosstest\/adapters\/(ADP-\d+)\//.exec(path);
     if (!m || m[1] !== d.id) out.push(err(path, "id.file-name", "adapters live in crosstest/adapters/<ADP-id>/<ADP-id>.md"));
   }
+  if (kind === "implementer-dossier") {
+    if (!/^web\/dossiers\/DOS-(?:IMN-\d{6,}|\d{6,})\.md$/.test(path)) {
+      out.push(err(path, "dossier.location", "implementer-dossier files live in web/dossiers/DOS-<IMN>.md or web/dossiers/DOS-<nnnnnn>.md"));
+    }
+    const idMatch = /^DOS-(IMN-\d{6,})$/.exec(String(d.id ?? ""));
+    if (idMatch && typeof d.focus_entry === "string" && d.focus_entry !== idMatch[1]) {
+      out.push(err(path, "dossier.focus-entry", `focus_entry ${d.focus_entry} must match ${idMatch[1]} named in ${String(d.id)}`));
+    }
+  }
   return out;
+}
+
+export const WITNESS_SCHEMA = "shrincs-witness/1";
+export const WITNESS_KINDS = ["python", "rust", "cpp", "shell"] as const;
+export type WitnessKind = (typeof WITNESS_KINDS)[number];
+export const WITNESS_MAX_TIMEOUT_SEC = 600;
+export const WITNESS_PATH_RE = /^(findings\/FND-\d{6,}\/evidence)\/witness\.json$/;
+
+export interface WitnessManifest {
+  schema: typeof WITNESS_SCHEMA;
+  kind: WitnessKind;
+  entry: string;
+  pins: string[];
+  expected_exit: number;
+  timeout_sec: number;
+}
+
+const WITNESS_ALLOWED_KEYS = new Set(["schema", "kind", "entry", "pins", "expected_exit", "timeout_sec"]);
+
+function isSafeWitnessEntry(entry: string): boolean {
+  if (!entry || entry.length > 256 || /[\r\n\0]/.test(entry)) return false;
+  if (entry.startsWith("/") || entry.includes("\\") || entry.includes("//") || entry.includes("<<<")) return false;
+  const parts = entry.split("/");
+  return parts.every((s) => s !== "" && s !== "." && s !== "..");
+}
+
+/**
+ * Validate a declarative `findings/<FND-id>/evidence/witness.json` manifest (schema `shrincs-witness/1`).
+ * Rejects path traversal, unknown keys, missing entry files (when `evidenceFiles` is supplied), unknown baseline pins
+ * (when `validPins` is supplied), and timeouts above `WITNESS_MAX_TIMEOUT_SEC` (600 s).
+ */
+export function validateWitnessManifest(
+  rawText: string,
+  filePath: string,
+  opts: { evidenceFiles?: readonly string[]; validPins?: ReadonlySet<string> } = {},
+): { manifest?: WitnessManifest; issues: Issue[] } {
+  const issues: Issue[] = [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (e) {
+    return { issues: [err(filePath, "witness.json", `invalid JSON: ${(e as Error).message}`)] };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { issues: [err(filePath, "witness.json", "witness manifest must be a JSON object")] };
+  }
+  const obj = parsed as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    if (!WITNESS_ALLOWED_KEYS.has(k)) issues.push(err(filePath, "witness.unknown-key", `unknown witness.json key "${k}"`));
+  }
+  if (obj.schema !== WITNESS_SCHEMA) {
+    issues.push(err(filePath, "witness.schema", `schema must be "${WITNESS_SCHEMA}"`));
+  }
+  if (typeof obj.kind !== "string" || !(WITNESS_KINDS as readonly string[]).includes(obj.kind)) {
+    issues.push(err(filePath, "witness.kind", `kind must be one of ${WITNESS_KINDS.join(", ")}`));
+  }
+  if (typeof obj.entry !== "string" || !isSafeWitnessEntry(obj.entry)) {
+    issues.push(err(filePath, "witness.entry-path", "entry must be a safe relative path inside the evidence directory without traversal"));
+  } else if (opts.evidenceFiles) {
+    const dirMatch = WITNESS_PATH_RE.exec(filePath);
+    const fullEntry = dirMatch ? `${dirMatch[1]}/${obj.entry}` : obj.entry;
+    if (!opts.evidenceFiles.includes(fullEntry)) {
+      issues.push(err(filePath, "witness.entry-missing", `entry "${obj.entry}" does not exist in ${dirMatch ? dirMatch[1] : "evidence directory"}`));
+    }
+  }
+  if (!Array.isArray(obj.pins)) {
+    issues.push(err(filePath, "witness.pins", "pins must be an array of baseline pin IDs"));
+  } else {
+    const seenPins = new Set<string>();
+    for (const [i, p] of obj.pins.entries()) {
+      if (typeof p !== "string" || !PIN_ID.test(p)) {
+        issues.push(err(filePath, "witness.pins", `pins[${i}] must be a valid PIN-R<n>-<key> or PIN-EXT-<key> ID`));
+        continue;
+      }
+      if (seenPins.has(p)) {
+        issues.push(err(filePath, "witness.pins", `duplicate pin "${p}"`));
+        continue;
+      }
+      seenPins.add(p);
+      if (opts.validPins && !opts.validPins.has(p)) {
+        issues.push(err(filePath, "witness.pin-unknown", `pins[${i}] "${p}" does not reference a baseline pin in baseline/`));
+      }
+    }
+  }
+  if (typeof obj.expected_exit !== "number" || !Number.isInteger(obj.expected_exit) || obj.expected_exit < 0 || obj.expected_exit > 255) {
+    issues.push(err(filePath, "witness.expected-exit", "expected_exit must be an integer between 0 and 255"));
+  }
+  if (typeof obj.timeout_sec !== "number" || !Number.isInteger(obj.timeout_sec) || obj.timeout_sec < 1 || obj.timeout_sec > WITNESS_MAX_TIMEOUT_SEC) {
+    issues.push(err(filePath, "witness.timeout", `timeout_sec must be an integer between 1 and ${WITNESS_MAX_TIMEOUT_SEC}`));
+  }
+  if (issues.length > 0) return { issues };
+  return {
+    manifest: {
+      schema: WITNESS_SCHEMA,
+      kind: obj.kind as WitnessKind,
+      entry: obj.entry as string,
+      pins: [...(obj.pins as string[])],
+      expected_exit: obj.expected_exit as number,
+      timeout_sec: obj.timeout_sec as number,
+    },
+    issues,
+  };
 }

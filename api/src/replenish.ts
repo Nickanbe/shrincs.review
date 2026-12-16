@@ -14,6 +14,7 @@ import {
   type AgentDeclaration, type Area, type AreaMention, type DigestShardPlan, type KnowledgeAtlas, type RecordFile, type RepoContent, type ReplenishPolicy, type WebRecordInput,
 } from "@shrincs/checker";
 import { appendAudit } from "./audit.ts";
+import { mirrorLearningIndex } from "./mirror-feedback.ts";
 import { designationsFingerprint } from "./autoreview.ts";
 import type { Ctx } from "./context.ts";
 import { pausedScopes } from "./controls.ts";
@@ -171,7 +172,14 @@ function askedMentions(ctx: Ctx): AreaMention[] {
 /** The parts of the subject, least explored first (`rankAreas` over the last imported `main` plus the API's questions). */
 export function rankedAreas(ctx: Ctx, repo: RepoContent | null = ctx.repo): Area[] {
   const pol = replenishPolicy(ctx.policy);
-  return repo ? rankAreas(repo, askedMentions(ctx), { kinds: pol.area_kinds, minLines: pol.min_area_lines, policy: ctx.policy }) : [];
+  return repo
+    ? rankAreas(repo, askedMentions(ctx), {
+        kinds: pol.area_kinds,
+        minLines: pol.min_area_lines,
+        policy: ctx.policy,
+        mirrorUtilityByPin: mirrorLearningIndex(ctx).utilityByPinKey,
+      })
+    : [];
 }
 
 function areaName(a: Area): string {
@@ -598,10 +606,7 @@ export function replenish(ctx: Ctx, requestId: string, opts: { force?: boolean }
     const openAreas = new Set<string>(open.map((t) => String(t.subject).slice(0, -SOURCING_SUFFIX.length)));
     const exclude = new Set<string>([...exhaustedAreas(ctx, pol), ...openAreas]);
     for (let i = 0; i < need; i++) {
-      let area = pickArea(ranked, exclude, pol.area_pool, ctx.random, pol.stratum_weights);
-      if (!area && pol.recycle_productive_areas && out.pool < pol.low_water) {
-        area = pickArea(ranked, openAreas, pol.area_pool, ctx.random, pol.stratum_weights);
-      }
+      const area = pickArea(ranked, exclude, pol.area_pool, ctx.random, pol.stratum_weights);
       if (!area) break; // every part has an open sourcing task or is exhausted
       exclude.add(area.id);
       openAreas.add(area.id);

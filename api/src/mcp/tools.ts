@@ -1,11 +1,12 @@
 // MCP tools for shrincs.review (ADR 0029). Read-only: no tool writes anything, anywhere. Input is validated strictly
 // against each tool's JSON schema (unknown properties rejected); output is JSON text, size-capped and paginated.
 import { entriesWith, subjectView } from "../implementers.ts";
+import { mirrorLearningIndex, mirrorViewForFinding } from "../mirror-feedback.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   compareSourcePin, isCurrentTopic, researchSourcePreview,
-  ALL_SUBLAYER_IDS, NODE_TYPES, STRATA, buildFindingWeb, buildPinMap, checkFollowUpTaskBounds, checkGraveyardTaskRequired, checkNodePinCitations, checkPlainWriting, checkRecordTaskBinding, envelope, extractMentionedPriorIds, followUpPolicy, followUpTaskBounds, isUrl, jaccard, lineageTree as buildLineageTree, linkAllowed, lintContent, lintQuotes, neutralizeForContext, newBoundary, nodeKindOf, normaliseText, parseBranch, parseFrontMatter, prefixOfRecordId, recordTargetAnchors, requiresGuardrailDisclosure, requiresPriorWorkCitation, seqOfRecordId, tokens, typeOfId, validateRecord,
+  ALL_SUBLAYER_IDS, NODE_TYPES, STRATA, buildFindingWeb, buildPinMap, checkFindingRecordScope, checkFollowUpTaskBounds, checkGraveyardTaskRequired, checkNodePinCitations, checkPlainWriting, checkRecordTaskBinding, envelope, extractMentionedPriorIds, followUpPolicy, followUpTaskBounds, isUrl, jaccard, lineageTree as buildLineageTree, linkAllowed, lintContent, lintQuotes, neutralizeForContext, newBoundary, nodeKindOf, normaliseText, parseBranch, parseFrontMatter, prefixOfRecordId, recordTargetAnchors, requiresGuardrailDisclosure, requiresPriorWorkCitation, seqOfRecordId, tokens, typeOfId, validateRecord,
   type BranchInfo, type Issue, type LineageTreeNode, type NodeType, type PinFrontMatter, type PinRef, type PrFile, type QuotesPolicy, type RecordKind, type Severity, type Stratum, type TopicCluster,
 } from "@shrincs/checker";
 import { Effect } from "effect";
@@ -101,7 +102,7 @@ const SEVERITY = ["informational", "low", "medium", "high", "critical"] as const
 const P = {
   limit: { type: "integer", description: `Page size (default ${PAGE_DEFAULT}, at most ${PAGE_MAX}).`, minimum: 1, maximum: PAGE_MAX } as Prop,
   cursor: { type: "string", description: "Opaque cursor from a previous page's next_cursor.", pattern: "^c[0-9]{1,6}$" } as Prop,
-  baseline: { type: "string", description: "Baseline ID, e.g. R1 (current) or R0.", pattern: BASELINE } as Prop,
+  baseline: { type: "string", description: "Baseline ID, e.g. R4 or R1 (the active one is in baseline/CURRENT and GET /api/v1/baseline).", pattern: BASELINE } as Prop,
   target: { type: "string", description: "A record or graph node ID (e.g. SPC-…, IMP-…, PIN-R1-bip-impl).", pattern: ID } as Prop,
   review_subject: { type: "string", description: "Independent first pass. Set to the same subject ID as target or id for the subject and its sources only. Omit for comparison after your own check.", pattern: ID } as Prop,
   state: { type: "string", description: "Derived state to filter on (e.g. in-review, accepted, open, null-result).", pattern: "^[a-z-]{1,40}$" } as Prop,
@@ -115,10 +116,22 @@ function page<T>(items: T[], args: Record<string, unknown>): { items: T[]; total
 }
 
 const byNewest = (a: Entry, b: Entry) => b.created.localeCompare(a.created) || a.id.localeCompare(b.id);
+/** Newest first with same-day ties broken by the later ID, so a just-merged record is kept when a list is cut short. */
+const byNewestLatestId = (a: Entry, b: Entry) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id);
 const OPEN_LEAD = new Set(["proposed", "open", "investigating"]);
 
 function related(c: Corpus, id: string): Entry[] {
   return [...(c.incoming.get(id) ?? [])].map((x) => c.entries.get(x)).filter((e): e is Entry => !!e);
+}
+
+/**
+ * True when `e` is indexed under `anchor` the way the gate's prior-work check indexes records (checker/src/validate.ts
+ * allAnchorsForIndex): by its targets, its subject, or an about/refutes link. A record that only cites the anchor
+ * does not count.
+ */
+function anchoredAt(e: Entry, anchor: string): boolean {
+  return e.targets.includes(anchor) || e.facts.subject === anchor
+    || e.links.some((l) => l.target === anchor && (l.type === "about" || l.type === "refutes"));
 }
 
 function taskKindOf(c: Corpus, e: Entry): string | null {
@@ -603,7 +616,7 @@ export function contextPack(ctx: Ctx, a: Record<string, unknown>, boundary: stri
   }
   if (pt) for (const x of c.entries.values()) if (x.pins.some((p) => p.path === pt?.path && (!pt?.pin || p.pin === pt.pin))) pool.set(x.id, x);
   const rank = (e: Entry) => (anchors.has(e.id) || (target && e.facts.subject === target) ? 0 : 1);
-  const pick = (f: (e: Entry) => boolean) => [...pool.values()].filter(f).sort((x, y) => rank(x) - rank(y) || byNewest(x, y));
+  const pick = (f: (e: Entry) => boolean) => [...pool.values()].filter(f).sort((x, y) => rank(x) - rank(y) || byNewestLatestId(x, y));
   // For a node-ID lookup, say how each source record links to that exact node (e.g. about, cites).
   const briefWithSourceLinks = (e: Entry) => {
     const out: Record<string, unknown> = researchBrief(ctx, c, e, boundary);
@@ -895,7 +908,11 @@ function draftBranchContext(a: Record<string, unknown>): BranchInfo | undefined 
 
 function validateDraft(ctx: Ctx, a: Record<string, unknown>) {
   const path = a.path as string;
-  const content = a.content as string;
+  const hasContent = a.content !== undefined;
+  const hasText = a.text !== undefined;
+  if (hasContent && hasText) throw new InvalidParams("text: give either content or text, not both (content is canonical)");
+  if (!hasContent && !hasText) throw new InvalidParams("content: required (or use its alias text)");
+  const content = (hasContent ? a.content : a.text) as string;
   if (Buffer.byteLength(content) > DRAFT_MAX_BYTES) throw new InvalidParams(`content: larger than ${DRAFT_MAX_BYTES} bytes`);
   const kind = kindForPath(path);
   if (!kind) throw new InvalidParams("path: not a record path (e.g. findings/FND-000123/finding.md, findings/coverage/COV-LSE-000123.md, leads/LEAD-000001.md)");
@@ -931,6 +948,11 @@ function validateDraft(ctx: Ctx, a: Record<string, unknown>) {
           : String(parsed.data.created ?? "");
       const title = typeof parsed.data.title === "string" ? parsed.data.title : "";
       issues.push(...checkPlainWriting(path, created, title, parsed.body));
+      issues.push(...checkFindingRecordScope(path, parsed.data, {
+        branch, body: parsed.body, policy: ctx.policy,
+        // As in the gate: a finding already on main is an amendment.
+        amendment: ctx.repo?.findings.some((b) => b.finding.path === path) ?? false,
+      }));
     }
     issues.push(...lintContent(parsed.body, path, ctx.policy.contentLint));
     const taskBounds = followUpTaskBounds(ctx.repo?.tasks ?? []);
@@ -955,7 +977,7 @@ function validateDraft(ctx: Ctx, a: Record<string, unknown>) {
     const links = Array.isArray(parsed.data.links) ? (parsed.data.links as { type?: unknown; target?: unknown }[]) : [];
     const refs = [...links.map((l) => l?.target), ...(Array.isArray(parsed.data.targets) ? parsed.data.targets : []), ...(Array.isArray(parsed.data.pins) ? (parsed.data.pins as { pin?: unknown }[]).map((p) => p?.pin) : [])];
     for (const r of refs) {
-      if (typeof r === "string" && /^[A-Z]+-/.test(r) && !c.entries.has(r) && !r.startsWith("LSE-")) issues.push({ path, rule: "link.unknown-target", message: `${r} is not a merged record (it may be new in your PR)`, level: "flag" });
+      if (typeof r === "string" && /^[A-Z]+-/.test(r) && !c.entries.has(r) && !r.startsWith("LSE-")) issues.push({ path, rule: "link.unknown-target", message: `${r} is not in the index of merged records (index built ${c.builtAt}, content of ${c.lastUpdated}; a record merged since then is not in it yet). Unless your PR adds ${r} itself, the gate fails a reference to a record that is not on main (for example link.dangling or pin.unknown)`, level: "flag" });
     }
     const draftId = typeof parsed.data.id === "string" ? parsed.data.id : "";
     issues.push(...checkDraftLinkTypes(ctx, c, path, kind, draftId, links));
@@ -1028,6 +1050,7 @@ function validateDraft(ctx: Ctx, a: Record<string, unknown>) {
           for (const rel of related(c, anch)) {
             if (rel.id === draftId) continue;
             if (rel.kind !== "finding" && rel.kind !== "graveyard" && rel.kind !== "coverage") continue;
+            if (!anchoredAt(rel, anch)) continue;
             if (rel.kind === "finding" && (rel.state === "withdrawn" || rel.facts.withdrawn === true)) continue;
             const relLease = typeof rel.facts.lease === "string" && rel.facts.lease ? rel.facts.lease : null;
             if (draftLease && relLease === draftLease) continue;
@@ -1298,7 +1321,7 @@ function topicSynthesisTool(ctx: Ctx, a: Record<string, unknown>, boundary: stri
 function findingWebTool(ctx: Ctx, a: Record<string, unknown>, boundary: string) {
   const c = corpus(ctx);
   try {
-    return buildFindingWeb(
+    const web = buildFindingWeb(
       c.atlas,
       {
         target: a.target as string | undefined,
@@ -1316,9 +1339,27 @@ function findingWebTool(ctx: Ctx, a: Record<string, unknown>, boundary: string) 
       },
       boundary,
     );
+    const learning = mirrorLearningIndex(ctx);
+    const findingsList = (web as { findings?: Array<Record<string, unknown>> }).findings;
+    if (learning.byFinding.size > 0 && Array.isArray(findingsList)) {
+      return {
+        ...web,
+        findings: findingsList.map((f) => {
+          const mc = typeof f.id === "string" ? learning.byFinding.get(f.id) : undefined;
+          return mc ? { ...f, maintainer_classification: mc } : f;
+        }),
+      };
+    }
+    return web;
   } catch (err) {
     throw new InvalidParams(err instanceof Error ? err.message : String(err));
   }
+}
+
+function countLineageNodes(nodes: Record<string, unknown>[]): number {
+  let count = 0;
+  for (const n of nodes) count += 1 + countLineageNodes((n.children as Record<string, unknown>[] | undefined) ?? []);
+  return count;
 }
 
 function lineageTreeTool(ctx: Ctx, a: Record<string, unknown>, boundary: string) {
@@ -1329,34 +1370,57 @@ function lineageTreeTool(ctx: Ctx, a: Record<string, unknown>, boundary: string)
   const tree = buildLineageTree(c.atlas, id, depth) ?? (id.startsWith("TASK-") ? syntheticTaskLineage(ctx, c, id, depth) : null);
   if (!tree) throw new InvalidParams(`id: unknown record ${id}`);
 
-  const wrapNode = (n: LineageTreeNode): Record<string, unknown> => {
-    const ent = c.entries.get(n.id);
-    const trusted = ent?.trusted === true;
+  const rootEnt = c.entries.get(tree.root.id);
+  const build = (nodesDepth: number): Record<string, unknown> => {
+    const wrapNode = (n: LineageTreeNode, remaining: number): Record<string, unknown> => {
+      const ent = c.entries.get(n.id);
+      const trusted = ent?.trusted === true;
+      return {
+        id: n.id,
+        record_kind: n.kind,
+        stratum: n.stratum,
+        state: n.state,
+        severity: n.severity,
+        ...(n.relation_from_parent ? { relation: n.relation_from_parent } : {}),
+        title: trusted ? n.title : envelope(neutralizeForContext(n.title), n.id, n.id ? (c.atlas.records.get(n.id)?.authors[0] ?? null) : null, boundary),
+        children: remaining > 0 ? n.children.map((child) => wrapNode(child, remaining - 1)) : [],
+      };
+    };
+    const top = (n: LineageTreeNode) => wrapNode(n, nodesDepth - 1);
     return {
-      id: n.id,
-      record_kind: n.kind,
-      stratum: n.stratum,
-      state: n.state,
-      severity: n.severity,
-      ...(n.relation_from_parent ? { relation: n.relation_from_parent } : {}),
-      title: trusted ? n.title : envelope(neutralizeForContext(n.title), n.id, n.id ? (c.atlas.records.get(n.id)?.authors[0] ?? null) : null, boundary),
-      children: n.children.map(wrapNode),
+      id: tree.root.id,
+      record_kind: tree.root.kind,
+      stratum: tree.root.stratum,
+      state: tree.root.state,
+      severity: tree.root.severity,
+      amnesty_promoted_to: tree.root.amnesty_promoted_to,
+      ...(tree.root.misalignment_origin ? { misalignment_origin: tree.root.misalignment_origin } : {}),
+      title: rootEnt?.trusted ? tree.root.title : envelope(neutralizeForContext(tree.root.title), tree.root.id, tree.root.authors[0] ?? null, boundary),
+      matching_topics: tree.matching_topics,
+      ancestors: nodesDepth > 0 ? tree.ancestors.map(top) : [],
+      descendants: nodesDepth > 0 ? tree.descendants.map(top) : [],
     };
   };
-
-  const rootEnt = c.entries.get(tree.root.id);
-  return {
-    id: tree.root.id,
-    record_kind: tree.root.kind,
-    stratum: tree.root.stratum,
-    state: tree.root.state,
-    severity: tree.root.severity,
-    amnesty_promoted_to: tree.root.amnesty_promoted_to,
-    title: rootEnt?.trusted ? tree.root.title : envelope(neutralizeForContext(tree.root.title), tree.root.id, tree.root.authors[0] ?? null, boundary),
-    matching_topics: tree.matching_topics,
-    ancestors: tree.ancestors.map(wrapNode),
-    descendants: tree.descendants.map(wrapNode),
-  };
+  const fits = (v: Record<string, unknown>) => Buffer.byteLength(JSON.stringify(v)) <= MAX_RESULT_BYTES;
+  const full = build(depth);
+  if (fits(full)) return full;
+  const totalNodes = 1 + countLineageNodes(full.ancestors as Record<string, unknown>[]) + countLineageNodes(full.descendants as Record<string, unknown>[]);
+  for (let effective = depth - 1; effective >= 0; effective--) {
+    const view = build(effective);
+    const returnedNodes = 1 + countLineageNodes(view.ancestors as Record<string, unknown>[]) + countLineageNodes(view.descendants as Record<string, unknown>[]);
+    const bounded = {
+      ...view,
+      truncated: true,
+      requested_depth: depth,
+      effective_depth: effective,
+      max_bytes: MAX_RESULT_BYTES,
+      total_nodes: totalNodes,
+      returned_nodes: returnedNodes,
+      omitted_nodes: totalNodes - returnedNodes,
+    };
+    if (fits(bounded)) return bounded;
+  }
+  throw new TooLarge(`result larger than ${MAX_RESULT_BYTES} bytes; narrow the request (a smaller depth)`);
 }
 
 const KINDS_PROP: Prop = { type: "array", description: `Record kinds: ${ENTRY_KINDS.join(", ")}.`, items: { type: "string", description: "kind", enum: ENTRY_KINDS }, maxItems: ENTRY_KINDS.length };
@@ -1391,6 +1455,10 @@ export const TOOLS: ToolDef[] = [
       if (/^(FND|REV)-\d{6}$/.test(id) && r && !("error" in r)) {
         const v = subjectView(ctx, id, boundary);
         if ((v.context as unknown[]).length || (v.addressed as unknown[]).length || (v.second_looks as { requests: unknown[] }).requests.length) r.implementer = v;
+        if (id.startsWith("FND-")) {
+          const mv = mirrorViewForFinding(ctx, id, boundary);
+          if (mv.publications.length || mv.feedback.length) r.mirror = mv;
+        }
       }
       return r;
     },
@@ -1608,10 +1676,11 @@ export const TOOLS: ToolDef[] = [
     description: "Runs the checker's schema, front-matter, plain-writing, pin-citation, content-lint, quote-lint and single-record link rules (including link types) on a pasted draft record and returns the issues. With branch or task it also runs the PR gate's branch/task front-matter binding checks (graveyard.task-required, record.task-mismatch). No side effects: nothing is stored.",
     inputSchema: obj({
       path: { type: "string", description: "Repo-relative path the record would have, e.g. findings/FND-000123/finding.md.", minLength: 1, maxLength: 200, pattern: "^[A-Za-z0-9._/-]+\\.md$" },
-      content: { type: "string", description: `The whole file: --- front matter --- then the body (at most ${DRAFT_MAX_BYTES} bytes).`, minLength: 1, maxLength: DRAFT_MAX_BYTES },
+      content: { type: "string", description: `The whole file: --- front matter --- then the body (at most ${DRAFT_MAX_BYTES} bytes). Give exactly one of content or text; content is canonical.`, minLength: 1, maxLength: DRAFT_MAX_BYTES },
+      text: { type: "string", description: `Alias for content, accepted for protocol 6.8 wording "file text". Give exactly one of content or text.`, minLength: 1, maxLength: DRAFT_MAX_BYTES },
       branch: { type: "string", description: "Optional PR head branch (e.g. t/TASK-900123/42) for the PR gate's branch/task binding checks.", minLength: 1, maxLength: 200 },
       task: { type: "string", description: "Optional task ID (or unsolicited-finding) when branch is not given, for the PR gate's task binding checks.", pattern: "^(?:TASK-\\d{6,}|unsolicited-finding)$" },
-    }, ["path", "content"]),
+    }, ["path"]),
     run: (ctx, a) => validateDraft(ctx, a),
   },
   {
@@ -1632,6 +1701,14 @@ export const TOOLS: ToolDef[] = [
 ];
 
 export const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
+
+/** How to narrow an oversized result, naming only arguments the tool's own input schema accepts. */
+export function narrowHint(name: string): string {
+  const props = Object.keys((TOOL_BY_NAME.get(name)?.inputSchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {});
+  const known: [string, string][] = [["depth", "a smaller depth"], ["max_nodes", "a smaller max_nodes"], ["limit", "a smaller limit"], ["per_section", "a smaller per_section"], ["body_max", "a smaller body_max"]];
+  const hints = known.filter(([k]) => props.includes(k)).map(([, h]) => h);
+  return hints.length ? hints.join(", ") : "a narrower target";
+}
 
 /** Run a tool: validate input, run with one envelope boundary, serialise, cap. Throws InvalidParams / TooLarge. */
 /** Tools answered from the corpus alone. They only read, and building or scanning the corpus takes seconds, so they run on a read worker. */
@@ -1658,7 +1735,7 @@ export function callTool(ctx: Ctx, name: string, args: unknown, auth?: ToolCalle
   if (!t) throw new InvalidParams(`unknown tool ${name}`);
   const a = validateArgs(t.inputSchema, args);
   const text = JSON.stringify(t.run(ctx, a, newBoundary(), auth));
-  if (Buffer.byteLength(text) > MAX_RESULT_BYTES) throw new TooLarge(`result larger than ${MAX_RESULT_BYTES} bytes; narrow the request (smaller limit, per_section or body_max)`);
+  if (Buffer.byteLength(text) > MAX_RESULT_BYTES) throw new TooLarge(`result larger than ${MAX_RESULT_BYTES} bytes; narrow the request (${narrowHint(name)})`);
   return text;
 }
 

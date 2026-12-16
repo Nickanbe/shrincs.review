@@ -39,14 +39,14 @@ describe("profile routes", () => {
 });
 
 describe("navigation table", () => {
-  it("has the eight entries, in the owner's order", () => {
-    expect(NAV.map((e) => e.label)).toEqual(["Findings", "Atlas", "Graph", "Board", "Leaderboard", "What is SHRINCS?", "Join", "About"]);
-    expect(NAV.map((e) => e.href)).toEqual(["/findings/", "/atlas/", "/atlas/graph/", "/board/", "/leaderboards/", "/shrincs/", "/join/", "/about/"]);
-    expect(new Set(NAV.map((e) => e.id)).size).toBe(8);
+  it("has the nine entries, in the owner's order", () => {
+    expect(NAV.map((e) => e.label)).toEqual(["Findings", "Misalignment", "Atlas", "Graph", "Board", "Leaderboard", "What is SHRINCS?", "Join", "About"]);
+    expect(NAV.map((e) => e.href)).toEqual(["/findings/", "/misalignment/", "/atlas/", "/atlas/graph/", "/board/", "/leaderboards/", "/shrincs/", "/join/", "/about/"]);
+    expect(new Set(NAV.map((e) => e.id)).size).toBe(9);
   });
 
   it("splits the header into seven plain links and Join, its one button; the footer keeps all eight", () => {
-    expect(HEADER_LINKS.map((e) => e.label)).toEqual(["Findings", "Atlas", "Graph", "Board", "Leaderboard", "What is SHRINCS?", "About"]);
+    expect(HEADER_LINKS.map((e) => e.label)).toEqual(["Findings", "Misalignment", "Atlas", "Graph", "Board", "Leaderboard", "What is SHRINCS?", "About"]);
     expect(JOIN).toMatchObject({ id: "join", label: "Join", href: "/join/" });
     expect([...HEADER_LINKS, JOIN].map((e) => e.id).sort()).toEqual(NAV.map((e) => e.id).sort());
     expect(currentFor("/join/", JOIN)).toBe("page");
@@ -94,6 +94,7 @@ describe("navigation table", () => {
     const cases: Record<string, string> = {
       "/findings/FND-000001/": "findings", "/findings/state/intake/": "findings", "/questions/": "findings", "/questions/QST-000001/": "findings",
       "/leads/": "findings", "/leads/LEAD-000001/": "findings", "/graveyard/": "findings",
+      "/errata/": "findings", "/errata/PIN-R0-bip/": "findings", "/implementers/": "findings",
       "/atlas/core-protocol/": "atlas", "/atlas/core-consensus/": "atlas", "/atlas/core-node/": "atlas", "/atlas/auxiliary-apps/": "atlas", "/atlas/topic/fors-tree/": "atlas",
       "/board/kind/area-review/": "board", "/activity/": "board", "/activity/findings/": "board",
       "/leaderboards/reviews/30d/": "leaderboard", "/prizes/": "leaderboard", "/people/": "leaderboard", "/people/alice-fixture/": "leaderboard",

@@ -386,7 +386,7 @@ describe("ledger, reports, badge actions, admin", () => {
 describe("public reads", () => {
   it("protocol, status, tasks with live counts, leases, snapshot are cached 15 s", async () => {
     const env = makeEnv();
-    const p = (await (await env.req("GET", "/api/v1/protocol/0.3.9")).json()) as any;
+    const p = (await (await env.req("GET", "/api/v1/protocol/0.3.10")).json()) as any;
     expect(p.sha256).toBe(sha256(p.text));
     expect((await env.req("GET", "/api/v1/protocol/9.9.9")).status).toBe(404);
     const t = await contributor(env, 470, "pub");
@@ -403,7 +403,7 @@ describe("public reads", () => {
     const snap = (await (await env.req("GET", "/api/v1/snapshot")).json()) as any;
     expect(snap.schema).toBe("shrincs-api-snapshot/1");
     expect(snap.people[0]).not.toHaveProperty("capability");
-    expect(Object.keys(snap)).toEqual(["schema", "generated_at", "ledger_entry_count", "ledger_max_seq", "status", "tasks", "leases", "audit", "ledger", "people", "intake", "orchestrator_runs", "follow_ups", "escalations_closed", "require_final_auto_review", "implementer", "designations", "questions", "research", "guardrails"]);
+    expect(Object.keys(snap)).toEqual(["schema", "generated_at", "ledger_entry_count", "ledger_max_seq", "status", "tasks", "leases", "audit", "ledger", "people", "intake", "orchestrator_runs", "follow_ups", "escalations_closed", "require_final_auto_review", "implementer", "designations", "execution_attestations", "questions", "research", "guardrails", "mirrors"]);
     expect(snap.ledger_entry_count).toBe(snap.ledger.length);
     expect(snap.ledger_max_seq).toBe(snap.ledger.length > 0 ? snap.ledger[snap.ledger.length - 1].seq : null);
   });

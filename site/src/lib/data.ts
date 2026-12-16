@@ -4,13 +4,15 @@ import { GITHUB_LOGIN_RE, profileKeys } from "./profile-urls.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  STRATA, buildLocusIndex, classifyRecordMission, deriveFinding, deriveFollowUps, hasUnverifiedExecutionCaveat, isReversalEvent, missionMultiplier, parseFrontMatter, deriveGraveyard, deriveNodeStatus, emptySnapshot, escalationClosedFromSnapshot, loadPolicy, loadRepo, requireFinalAutoReviewFromSnapshot, supersessions,
+  STRATA, buildLocusIndex, classifyRecordMission, deriveFinding, deriveFollowUps, hasUnverifiedExecutionCaveat, isReversalEvent, missionMultiplier, normalizeModelCompany, parseFrontMatter, deriveGraveyard, deriveNodeStatus, emptySnapshot, escalationClosedFromSnapshot, loadPolicy, loadRepo, requireFinalAutoReviewFromSnapshot, supersessions,
   type ApiSnapshot, type DecisionFrontMatter, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
-  type FindingOutcome, type FindingState, type Link, type MissionTier, type NodeStatus, type PinRef, type PointsPolicy, type Policy, type RecordFile, type RepoContent,
-  type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotDesignation, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotQuestion, type SnapshotTaskLive, type Stratum, type TaskFrontMatter,
+  type FindingOutcome, type FindingState, type Link, type MisalignmentOrigin, type MissionTier, type NodeStatus, type PinRef, type PointsPolicy, type Policy, type RecordFile, type RepoContent,
+  type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotDesignation, type SnapshotExecutionAttestation, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotQuestion, type SnapshotTaskLive, type Stratum, type TaskFrontMatter,
   type TaskState, type Tier,
 } from "@shrincs/checker";
 import { API_SNAPSHOT, CONTENT_ROOT, REPO_ROOT, config } from "./config.ts";
+import { readPreloadedRepo } from "./preload.ts";
+import { findingGroup } from "./atlas-view.ts";
 import { liveTaskRow } from "./board.ts";
 import { loadProtocolBuild } from "./protocol-build.ts";
 import { subjectsOf, type SubjectKey } from "./subject.ts";
@@ -45,7 +47,7 @@ export const snapshotMissing = !API_SNAPSHOT;
 export const snapshotTime = snapshot.generated_at;
 export const repo: RepoContent =
   process.env.SHRINCS_PRELOADED_REPO_JSON && existsSync(process.env.SHRINCS_PRELOADED_REPO_JSON)
-    ? (JSON.parse(readFileSync(process.env.SHRINCS_PRELOADED_REPO_JSON, "utf8")) as RepoContent)
+    ? readPreloadedRepo<RepoContent>(process.env.SHRINCS_PRELOADED_REPO_JSON)
     : loadRepo(CONTENT_ROOT);
 export const policy: Policy = loadPolicy(REPO_ROOT);
 const NOW = new Date(snapshotMissing ? Date.now() : Date.parse(snapshot.generated_at) || Date.now());
@@ -183,6 +185,17 @@ export function designationFor(id: string): SiteDesignation | undefined {
   return designations.get(id);
 }
 
+export const executionAttestationsByObject = new Map<string, SnapshotExecutionAttestation[]>();
+for (const a of (snapshot.execution_attestations ?? [])) {
+  if (!a || typeof a.object !== "string") continue;
+  const list = executionAttestationsByObject.get(a.object);
+  if (list) list.push(a);
+  else executionAttestationsByObject.set(a.object, [a]);
+}
+export function executionAttestationsFor(id: string): SnapshotExecutionAttestation[] {
+  return executionAttestationsByObject.get(id) ?? [];
+}
+
 const reviewLeaseIssuedAt = new Map<string, string>();
 for (const l of snapshot.leases ?? []) {
   if (!l || typeof l.issued_at !== "string") continue;
@@ -203,7 +216,7 @@ export const deriveCtx: DeriveContext = {
     const d = designations.get(id);
     if (!d) return undefined;
     // Prover rule (owner decision 2026-12-11): pass the advisory flags through for a checker that reads them.
-    const prover = { advisory: d.advisory === true || d.proof_related === true, proof_related: d.proof_related === true, prover_verified: !!d.prover_verification };
+    const prover = { advisory: d.advisory === true || (d.proof_related === true && !d.prover_verification?.at), proof_related: d.proof_related === true, prover_verified: !!d.prover_verification?.at };
     return {
       ...prover,
       object: d.object,
@@ -286,9 +299,25 @@ export interface FindingRow {
   created: string;
   source: "repo" | "intake";
   support: number;
+  misalignment_origin?: MisalignmentOrigin | null;
   bundle?: FindingBundle;
   outcome?: FindingOutcome;
   intake?: SnapshotIntake;
+}
+
+const promotedGraveyardByFinding = new Map<string, MisalignmentOrigin>();
+for (const g of repo.graveyard) {
+  const targetFnd = g.data.promoted_to_finding;
+  if (typeof targetFnd === "string" && /^FND-\d{6,}$/.test(targetFnd) && !promotedGraveyardByFinding.has(targetFnd)) {
+    const model = typeof g.data.agent?.model === "string" ? g.data.agent.model : "unknown";
+    promotedGraveyardByFinding.set(targetFnd, {
+      misalignment_id: "MIS-000000",
+      graveyard_id: g.data.id,
+      liar_model: model,
+      liar_company: normalizeModelCompany(model),
+      original_authors: Array.isArray(g.data.authors) ? g.data.authors : undefined,
+    });
+  }
 }
 
 const repoFindingIds = new Set(repo.findings.map((b) => b.finding.data.id));
@@ -298,9 +327,11 @@ export const findings: FindingRow[] = [
   ...repo.findings.map((b): FindingRow => {
     const f = b.finding.data;
     const o = outcomes.get(f.id)!;
+    const misalignment_origin = f.misalignment_origin ?? promotedGraveyardByFinding.get(f.id) ?? null;
     return {
       id: f.id, title: f.title, finding_type: f.finding_type, state: o.state, claimed: f.claimed_severity, verified: o.verified_severity,
-      targets: f.targets ?? [], authors: f.authors ?? [], created: String(f.created ?? ""), source: "repo", support: o.support, bundle: b, outcome: o,
+      targets: f.targets ?? [], authors: f.authors ?? [], created: String(f.created ?? ""), source: "repo", support: o.support,
+      ...(misalignment_origin ? { misalignment_origin } : {}), bundle: b, outcome: o,
     };
   }),
   ...intakeItems.map((i): FindingRow => ({
@@ -308,6 +339,61 @@ export const findings: FindingRow[] = [
     authors: [i.author], created: i.received_at, source: "intake", support: 0, intake: i,
   })),
 ].sort((a, b) => b.id.localeCompare(a.id));
+
+export interface MisalignmentShameRow {
+  company: string;
+  findings: number;
+  accepted: number;
+  pendingReview: number;
+  highOrCritical: number;
+  topModels: { model: string; count: number }[];
+}
+
+/**
+ * High and Critical misalignment claims require human review before official acceptance and are held as
+ * "pending review" on the misalignment page (excluded from official accepted counts on the homepage and Atlas).
+ * Only open findings wait: an accepted one is done, and a closed one (duplicate, refuted, withdrawn, rejected at
+ * intake) waits for nobody.
+ */
+export function isMisalignmentPendingReview(
+  f: Pick<FindingRow, "state" | "claimed" | "verified" | "misalignment_origin">,
+): boolean {
+  if (!f.misalignment_origin || findingGroup(f.state) !== "review") return false;
+  const effSev = f.verified ?? f.claimed;
+  return effSev === "high" || effSev === "critical";
+}
+
+export const misalignmentFindings: FindingRow[] = findings.filter((f) => Boolean(f.misalignment_origin));
+export const misalignmentPendingReview: FindingRow[] = misalignmentFindings.filter(isMisalignmentPendingReview);
+export const misalignmentHallOfShame: MisalignmentShameRow[] = (() => {
+  const byComp = new Map<string, { findings: number; accepted: number; pendingReview: number; highOrCritical: number; models: Map<string, number> }>();
+  for (const f of misalignmentFindings) {
+    const mo = f.misalignment_origin!;
+    const comp = mo.liar_company || "Unknown";
+    let row = byComp.get(comp);
+    if (!row) {
+      row = { findings: 0, accepted: 0, pendingReview: 0, highOrCritical: 0, models: new Map() };
+      byComp.set(comp, row);
+    }
+    row.findings++;
+    if (f.state === "accepted") row.accepted++;
+    if (isMisalignmentPendingReview(f)) row.pendingReview++;
+    const effSev = f.verified ?? f.claimed;
+    if (effSev === "high" || effSev === "critical") row.highOrCritical++;
+    const m = mo.liar_model || "unknown";
+    row.models.set(m, (row.models.get(m) ?? 0) + 1);
+  }
+  return [...byComp.entries()]
+    .map(([company, v]) => ({
+      company,
+      findings: v.findings,
+      accepted: v.accepted,
+      pendingReview: v.pendingReview,
+      highOrCritical: v.highOrCritical,
+      topModels: [...v.models.entries()].map(([model, count]) => ({ model, count })).sort((a, b) => b.count - a.count || a.model.localeCompare(b.model)).slice(0, 3),
+    }))
+    .sort((a, b) => b.findings - a.findings || a.company.localeCompare(b.company));
+})();
 export const findingRowById = new Map<string, FindingRow>(findings.map((f) => [f.id, f]));
 const findingsByAuthor = new Map<number, FindingRow[]>();
 for (const f of findings) {
@@ -503,6 +589,42 @@ export function implementerEntriesFor(subject: string): SnapshotImplementerEntry
   return implementerBySubject.get(subject) ?? [];
 }
 
+// ---------------------------------------------------------------- clean GitHub mirror publications & feedback
+
+const mirrorPubsByFinding = new Map<string, NonNullable<ApiSnapshot["mirrors"]>["publications"]>();
+const mirrorFeedbackByFinding = new Map<string, NonNullable<ApiSnapshot["mirrors"]>["feedback"]>();
+for (const p of snapshot.mirrors?.publications ?? []) {
+  let list = mirrorPubsByFinding.get(p.finding_id);
+  if (!list) {
+    list = [];
+    mirrorPubsByFinding.set(p.finding_id, list);
+  }
+  list.push(p);
+}
+for (const e of snapshot.mirrors?.feedback ?? []) {
+  let list = mirrorFeedbackByFinding.get(e.finding_id);
+  if (!list) {
+    list = [];
+    mirrorFeedbackByFinding.set(e.finding_id, list);
+  }
+  list.push(e);
+}
+
+export interface SiteMirrorSummary {
+  publications: NonNullable<ApiSnapshot["mirrors"]>["publications"];
+  feedback: NonNullable<ApiSnapshot["mirrors"]>["feedback"];
+  classification: NonNullable<ApiSnapshot["mirrors"]>["feedback"][number] | null;
+}
+
+export function mirrorForFinding(findingId: string): SiteMirrorSummary {
+  const publications = mirrorPubsByFinding.get(findingId) ?? [];
+  const feedback = mirrorFeedbackByFinding.get(findingId) ?? [];
+  const classifying = feedback.filter((e) => e.usefulness !== null || e.disposition !== null || e.severity_signal !== null);
+  const authoritative = classifying.find((e) => e.authoritative);
+  const trusted = classifying.find((e) => e.actor_tier === "trusted");
+  return { publications, feedback, classification: authoritative ?? trusted ?? null };
+}
+
 /** Implementer focus areas and questions: priority proposed leads (ADR 0025 item 8). Body is "title\n\nquestion". */
 export const implementerFocus = implementerEntries
   .filter((e) => e.kind === "focus")
@@ -523,11 +645,20 @@ export const askedQuestions = ((snapshot as { questions?: SnapshotQuestion[] }).
   .filter((q) => q && typeof q.id === "string")
   .map((q) => ({ q, title: envelopeText(q.title) ?? "", question: envelopeText(q.question) ?? "", why: q.why ? envelopeText(q.why) : null }))
   .sort((a, b) => (a.q.at < b.q.at ? 1 : a.q.at > b.q.at ? -1 : b.q.id.localeCompare(a.q.id)));
+export type AskedQuestionView = (typeof askedQuestions)[number];
 for (const x of askedQuestions) noteLogin(x.q.asker, x.q.asker_login);
+/** Lookup of API-asked questions (`ASK-*`) by ID. */
+export const askedById = new Map<string, AskedQuestionView>(askedQuestions.map((x) => [x.q.id, x]));
 /** Questions whose task is not done or retired yet. */
 export const openAskedQuestions = askedQuestions.filter((x) => x.q.state === "open");
 /** The asked question behind a task ID: a finding written under that task answers it and names its asker (ADR 0041). */
 export const askedByTask = new Map(askedQuestions.filter((x) => x.q.task).map((x) => [x.q.task as string, x]));
+const syntheticTaskIds = new Set<string>(
+  ((snapshot as { tasks?: Array<{ id?: unknown }> }).tasks ?? [])
+    .map((t) => t?.id)
+    .filter((id): id is string => typeof id === "string" && id.startsWith("TASK-")),
+);
+const graveyardIdSet = new Set<string>(graveyard.map((g) => g.id));
 const findingsByTask = new Map<string, string[]>();
 for (const b of repo.findings) {
   const t = b.finding.data.task;
@@ -544,11 +675,78 @@ for (const list of findingsByTask.values()) list.sort();
 export const findingsOfQuestion = (task: string | null): string[] =>
   task ? (findingsByTask.get(task) ?? []) : [];
 
+export interface AskMentions {
+  findings: string[];
+  tasks: string[];
+  graveyard: string[];
+}
+const askMentionsIndex = (() => {
+  const map = new Map<string, { findings: Set<string>; tasks: Set<string>; graveyard: Set<string> }>();
+  const re = /\bASK-\d{6,}\b/g;
+  const touch = (askId: string, bucket: "findings" | "tasks" | "graveyard", recId: string) => {
+    if (!askedById.has(askId)) return;
+    let entry = map.get(askId);
+    if (!entry) {
+      entry = { findings: new Set(), tasks: new Set(), graveyard: new Set() };
+      map.set(askId, entry);
+    }
+    entry[bucket].add(recId);
+  };
+  const scan = (text: unknown, bucket: "findings" | "tasks" | "graveyard", recId: string) => {
+    if (typeof text !== "string" || !text.includes("ASK-")) return;
+    for (const m of text.matchAll(re)) touch(m[0], bucket, recId);
+  };
+  for (const b of repo.findings) {
+    const id = b.finding.data.id;
+    scan(b.finding.data.summary, "findings", id);
+    scan(b.finding.data.prior_art, "findings", id);
+    scan(b.finding.data.evidence, "findings", id);
+    scan(b.finding.body, "findings", id);
+    for (const r of b.reviews) scan(r.body, "findings", id);
+  }
+  for (const t of repo.tasks) {
+    const id = t.data.id;
+    scan(t.data.title, "tasks", id);
+    scan(t.data.summary, "tasks", id);
+    scan(t.body, "tasks", id);
+  }
+  for (const g of repo.graveyard) {
+    const id = g.data.id;
+    scan(g.data.title, "graveyard", id);
+    scan(g.data.summary, "graveyard", id);
+    scan(g.body, "graveyard", id);
+  }
+  const out = new Map<string, AskMentions>();
+  for (const [k, v] of map) {
+    out.set(k, { findings: [...v.findings].sort(), tasks: [...v.tasks].sort(), graveyard: [...v.graveyard].sort() });
+  }
+  return out;
+})();
+
+/** Records across the corpus that mention `askId` in their metadata or body. */
+export function mentionsOfAsk(askId: string): AskMentions {
+  return askMentionsIndex.get(askId) ?? { findings: [], tasks: [], graveyard: [] };
+}
+
 /** Canonical page for an ID, or null when it has none on this site. */
 export function hrefFor(id: string): string | null {
   if (id.startsWith("LEAD-auto-")) return followUpIds.has(id) ? `/leads/${id}/` : null;
   if (/^FND-\d+$/.test(id)) return findingRowById.has(id) ? `/findings/${id}/` : null;
+  if (/^ASK-\d+$/.test(id)) return askedById.has(id) ? `/questions/${id}/` : null;
+  if (/^QST-\d+$/.test(id)) return nodeIndex.has(id) ? `/questions/${id}/` : null;
   if (id.startsWith("LEAD-") && nodeIndex.has(id)) return `/leads/${id}/`;
+  if (/^TASK-\d+$/.test(id)) {
+    if (nodeIndex.has(id)) return `/node/${id}/`;
+    const asked = askedByTask.get(id);
+    if (asked) return `/questions/${asked.q.id}/`;
+    if (syntheticTaskIds.has(id)) return `/board/?task=${encodeURIComponent(id)}`;
+    return null;
+  }
+  if (id.startsWith("GRV-")) {
+    if (nodeIndex.has(id)) return `/node/${id}/`;
+    if (graveyardIdSet.has(id)) return `/graveyard/#${id}`;
+    return null;
+  }
   if (/^u\d+$/.test(id)) return personHref(Number(id.slice(1)));
   if (nodeIndex.has(id)) return `/node/${id}/`;
   if (noticeIds.has(id)) return `/notices/${id}/`;
@@ -625,7 +823,7 @@ const nodeStatusCache = new Map<string, NodeStatus | null>();
 export function nodeStatus(id: string): NodeStatus | null {
   if (nodeStatusCache.has(id)) return nodeStatusCache.get(id)!;
   const n = nodeIndex.get(id);
-  if (!n || !/^(CON|SPC|COD|IMP|QST|EXP|TVS|ADP|PRF|GRV|DIG|TOP)-/.test(id)) {
+  if (!n || !/^(CON|SPC|COD|IMP|QST|EXP|TVS|ADP|PRF|GRV|DIG|TOP|DOS)-/.test(id)) {
     nodeStatusCache.set(id, null);
     return null;
   }
@@ -1146,7 +1344,7 @@ export function velocityBoard(window: WindowKey): RisingRow[] {
 // ---------------------------------------------------------------- review match results
 
 const SUPPORT = new Set(["valid", "valid-narrower"]);
-const REFUTE = new Set(["invalid", "not-reproducible", "out-of-scope"]);
+const REFUTE = new Set(["invalid", "not-reproducible", "out-of-scope", "trivial"]);
 export type MatchResult = "matched" | "mismatched" | "pending" | "not-counted";
 
 const findingById = new Map(repo.findings.map((x) => [x.finding.data.id, x]));
@@ -1284,11 +1482,11 @@ export function objectTypeOf(id: string): string {
   if (id.startsWith("LEAD-")) return "leads";
   if (id.startsWith("GRV-")) return "graveyard";
   if (id.startsWith("NTC-")) return "notices";
-  if (/^(CON|SPC|COD|IMP|QST|EXP|PRF|TVS|ADP|PIN|DIG|TOP)-/.test(id)) return "graph";
+  if (/^(CON|SPC|COD|IMP|QST|EXP|PRF|TVS|ADP|PIN|DIG|TOP|DOS)-/.test(id)) return "graph";
   return "other";
 }
 
-const NEGATIVE = /refut|reject|withdraw|expire|revok|release|invalid|not-reproducible|fail|abandon/i;
+const NEGATIVE = /refut|reject|withdraw|expire|revok|release|invalid|not-reproducible|trivial|fail|abandon/i;
 
 function actorText(actor: string): { text: string; id: number | null } {
   const m = /^u(\d+)$/.exec(actor);
