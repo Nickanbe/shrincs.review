@@ -9,7 +9,19 @@ import type { BranchInfo, PrFile } from "./pr.ts";
 
 const FINDING_MD_RE = /^findings\/FND-[^/]+\/finding\.md$/;
 const NET_NODE_REF_RE = /^(?:IMP-net-node|PIN-[A-Za-z0-9_-]+-net-node|COD-net-node-.+)$/;
-const NET_WALLET_TARGET_RE = /^(?:IMP-net-wallet|COD-net-wallet-.+)$/;
+/** Core ecosystem library pin keys when the policy names none (`policy/strata.yaml` `core_library_pin_keys`). */
+const DEFAULT_CORE_LIBRARY_PIN_KEYS: readonly string[] = ["net-wallet", "net-miniscript"];
+
+/**
+ * Whether a finding targets a core ecosystem library (`IMP-<key>` or `COD-<key>-*`). Such a finding may cite the node
+ * for comparison without being a generic node finding. The keys come from the same policy list the points classifier
+ * uses, so the gate and the multiplier agree on which repositories are core libraries.
+ */
+function targetsCoreLibrary(targets: readonly string[], policy?: Policy): boolean {
+  const fromPolicy = policy?.strata?.core_library_pin_keys;
+  const keys = Array.isArray(fromPolicy) && fromPolicy.length > 0 ? fromPolicy : DEFAULT_CORE_LIBRARY_PIN_KEYS;
+  return targets.some((t) => keys.some((k) => t === `IMP-${k}` || t.startsWith(`COD-${k}-`)));
+}
 
 /**
  * Strip `shrincsnet/<repo>` and `shrincs.review` references so repository boilerplate such as
@@ -79,7 +91,7 @@ function extractLinks(raw: unknown): LinkEntry[] {
 export function checkFindingRecordScope(
   filePath: string,
   data: Record<string, unknown>,
-  opts: { branch?: BranchInfo; body?: string } = {},
+  opts: { branch?: BranchInfo; body?: string; policy?: Policy } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
   const targets = Array.isArray(data.targets) ? data.targets.filter((t): t is string => typeof t === "string") : [];
@@ -112,10 +124,12 @@ export function checkFindingRecordScope(
   }
 
   // Rule B: Reject unpinned `IMP-net-node` findings and generic non-SHRINCS `net-node` (`bitcoin-dev`) findings.
+  // A finding that targets a core ecosystem library (bdk-dev `net-wallet`, rust-miniscript-dev `net-miniscript`) and
+  // only cites the node is not a node finding.
   const allRefs = [...targets, ...links.map((l) => l.target ?? ""), ...pins.map((p) => p.pin ?? "")];
   const referencesNetNode = allRefs.some((r) => NET_NODE_REF_RE.test(r));
-  const targetsNetWallet = targets.some((t) => NET_WALLET_TARGET_RE.test(t));
-  if (referencesNetNode && !targetsNetWallet) {
+  const targetsCoreLib = targetsCoreLibrary(targets, opts.policy);
+  if (referencesNetNode && !targetsCoreLib) {
     const proseNexus = HAS_SHRINCS_UPGRADE_NEXUS_RE.test(stripOrgNames(`${title} ${summary} ${claim}`));
     const onlyNetNodeTargets = targets.length > 0 && targets.every((t) => NET_NODE_REF_RE.test(t));
     const hasConcretePinPath = pins.some((p) => {
@@ -156,7 +170,7 @@ export function checkFindingRecordScope(
 /** Whether a parsed `finding.md` front-matter object violates the Qt/GUI or `net-node` mission-scope rules. */
 export function isQtOrGenericNodeOutOfScope(
   data: Record<string, unknown>,
-  opts: { branch?: BranchInfo } = {},
+  opts: { branch?: BranchInfo; policy?: Policy } = {},
 ): boolean {
   return checkFindingRecordScope("<finding>", data, opts).length > 0;
 }
@@ -168,7 +182,7 @@ export function isQtOrGenericNodeOutOfScope(
 export function checkFindingMissionScope(
   contents: Record<string, string>,
   files: PrFile[],
-  _policy: Policy,
+  policy: Policy,
   opts: { branch?: BranchInfo } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
@@ -185,7 +199,7 @@ export function checkFindingMissionScope(
     } catch {
       continue;
     }
-    out.push(...checkFindingRecordScope(f.path, parsed.data, { branch: opts.branch, body: parsed.body }));
+    out.push(...checkFindingRecordScope(f.path, parsed.data, { branch: opts.branch, body: parsed.body, policy }));
   }
   return out;
 }
