@@ -1,5 +1,6 @@
 // The live-state snapshot the task API exports (REQ-604, REQ-612, REQ-1303) and the site renders.
 // Contract between api/ (producer: GET /api/v1/snapshot and data/api-manifest.json) and site/ (consumer at build time).
+import type { AutoReviewVerdict } from "./auto-review.ts";
 import type { ResearchBoard, ResearchCouncil } from "./research-whiteboard.ts";
 import type { Envelope } from "./envelope.ts";
 import type { FollowUpView } from "./follow-ups.ts";
@@ -248,6 +249,8 @@ export interface ApiSnapshot {
   guardrails?: GuardrailStats;
   /** Automatic AI designations (ADR 0035). Public; additive; absent in older snapshots. */
   designations?: SnapshotDesignation[];
+  /** Signed offline runner execution attestations. Public; additive; absent in older snapshots. */
+  execution_attestations?: SnapshotExecutionAttestation[];
   /** Questions put to the swarm through POST /api/v1/questions (ADR 0039). Public; additive; absent in older snapshots. */
   questions?: SnapshotQuestion[];
   /**
@@ -288,10 +291,24 @@ export function requireFinalAutoReviewFromSnapshot(snapshot: { require_final_aut
   return Array.isArray(snapshot.designations) && snapshot.designations.some((d) => d && typeof (d as { object?: unknown }).object === "string");
 }
 
+export interface SnapshotExecutionAttestation {
+  object: string;
+  content_hash: string;
+  job_type: string;
+  status: "passed" | "failed" | "skipped" | "timeout" | "error";
+  exit_code: number;
+  duration_s: number;
+  toolchain_digest: string | null;
+  log_excerpt: string;
+  check_url: string | null;
+  at: string;
+  delivery_key: string;
+}
+
 export interface SnapshotDesignation {
   object: string;
   kind: "finding" | "object";
-  verdict: "valid" | "invalid" | "duplicate" | "needs-info" | "out-of-scope";
+  verdict: AutoReviewVerdict;
   severity: string | null;
   confidence: number;
   duplicate_of: string | null;

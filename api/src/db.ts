@@ -366,12 +366,41 @@ const MIGRATIONS: string[] = [
    );
    CREATE INDEX IF NOT EXISTS mirror_feedback_finding ON mirror_feedback(finding_id, created_at DESC);
    CREATE INDEX IF NOT EXISTS mirror_feedback_repo_num ON mirror_feedback(mirror_repo, github_number, created_at DESC);`,
+  // v26: Covering/partial indexes to eliminate main-thread full-table scans on tasks (50k+ rows),
+  // leases (69k+ rows), submissions (48k+ rows), prs, and implementer_entries during live reads & issue-map overlays.
+  `CREATE INDEX IF NOT EXISTS tasks_base_state_id ON tasks(base_state, id) WHERE base_state = 'open';
+   CREATE INDEX IF NOT EXISTS leases_fulfilled_task ON leases(task) WHERE state = 'fulfilled';
+   CREATE INDEX IF NOT EXISTS submissions_closing_finding ON submissions(lease, pr) WHERE closing = 1 OR finding_id IS NOT NULL;
+   CREATE INDEX IF NOT EXISTS prs_state_lease ON prs(state, lease) WHERE state IN ('open', 'merged');
+   CREATE INDEX IF NOT EXISTS implementer_entries_kind ON implementer_entries(kind, id);`,
+  // v27: closed-loop offline runner execution attestations (`execution.attested` from result-collector).
+  // Idempotent by delivery_key and keyed by (object, content_hash, job_type).
+  `CREATE TABLE IF NOT EXISTS execution_attestations (
+     object TEXT NOT NULL,
+     content_hash TEXT NOT NULL,
+     job_type TEXT NOT NULL,
+     status TEXT NOT NULL,
+     exit_code INTEGER NOT NULL,
+     duration_s INTEGER NOT NULL,
+     toolchain_digest TEXT,
+     log_excerpt TEXT NOT NULL DEFAULT '',
+     check_url TEXT,
+     at TEXT NOT NULL,
+     delivery_key TEXT NOT NULL UNIQUE,
+     PRIMARY KEY (object, content_hash, job_type)
+   );
+   CREATE INDEX IF NOT EXISTS execution_attestations_object ON execution_attestations(object, at DESC);`,
 ];
 
 export function openDb(path = ":memory:"): Db {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA busy_timeout = 5000;");
-  if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
+  if (path !== ":memory:") {
+    db.exec("PRAGMA journal_mode = WAL;");
+    // 128 MiB page cache + 2 GiB mmap avoids tens of thousands of pread64 syscalls/sec on a multi-GB DB.
+    db.exec("PRAGMA cache_size = -131072;");
+    db.exec("PRAGMA mmap_size = 2147483648;");
+  }
   migrate(db);
   return db;
 }

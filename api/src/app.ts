@@ -1,4 +1,5 @@
 // Task API (01 §6). createApp(deps) wires routes to the service modules.
+import { gunzipSync, gzipSync } from "node:zlib";
 import { Console, Deferred, Effect, Layer, Result } from "effect";
 import { FindMyWay, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -30,7 +31,7 @@ import { queueView } from "./questions.ts";
 import { personRow, syncException, throughput } from "./people.ts";
 import { McpRuntime } from "./mcp/runtime.ts";
 import { handleMcpEffect } from "./mcp/server.ts";
-import { parseScope, watchItems, watchRss } from "./implementers.ts";
+import { paginateWatchItems, parseScope, parseWatchFilter, watchItems, watchRss } from "./implementers.ts";
 import { RateLimiter, WorkBudget } from "./ratelimit.ts";
 import { INTAKE_CSP, readSnapshot, renderAskedQuestion, renderIntake } from "./snapshot.ts";
 import { loadRepo } from "@shrincs/checker";
@@ -54,7 +55,7 @@ const CACHE_PARAMS_BY_PATH = new Map<string, readonly string[]>([
   ["/api/v1/audit", ["after", "limit", "object", "op"]],
   ["/api/v1/misalignments", ["state"]],
   ["/api/v1/follow-ups", ["limit", "offset", "target"]],
-  ["/api/v1/questions", ["target"]],
+  ["/api/v1/questions", ["id", "limit", "offset", "target"]],
 ]);
 
 /** Route path plus only the parameters this route reads, in a fixed order, so ignored query strings share one entry. */
@@ -167,7 +168,39 @@ export function storeSnapshot(cache: SnapshotCache, key: string, entry: Snapshot
 }
 
 const SHARED_BODY_MIN_BYTES = 1 << 20;
-const SHARED_BODY_CHUNK_BYTES = 256 << 10;
+const SHARED_BODY_CHUNK_BYTES = 1 << 20;
+const GZIP_CACHE_MIN_BYTES = 16 << 10;
+/** Companion pre-gzipped bytes for large `SnapshotCache` buffers; GC'd automatically on cache eviction. */
+const cachedGzipBodies = new WeakMap<Uint8Array, Uint8Array>();
+
+function maybeAttachGzip(response: HttpServerResponse.HttpServerResponse): void {
+  if (response.body._tag !== "Raw" || !(response.body.body instanceof Uint8Array)) return;
+  if (response.body.body.byteLength < GZIP_CACHE_MIN_BYTES) return;
+  cachedGzipBodies.set(response.body.body, new Uint8Array(gzipSync(response.body.body, { level: 4 })));
+}
+
+function serveCachedResponse(
+  response: HttpServerResponse.HttpServerResponse,
+  acceptEncoding: string | undefined,
+  cacheControl?: string,
+): HttpServerResponse.HttpServerResponse {
+  const rawBytes = response.body._tag === "Raw" && response.body.body instanceof Uint8Array ? response.body.body : null;
+  const gz = rawBytes ? cachedGzipBodies.get(rawBytes) : undefined;
+  if (gz && acceptsGzip(acceptEncoding)) {
+    return shareLargeBody(HttpServerResponse.raw(gz, {
+      status: response.status,
+      contentType: "application/json",
+      headers: {
+        ...response.headers,
+        ...(cacheControl ? { "cache-control": cacheControl } : {}),
+        vary: "Accept-Encoding",
+        "content-encoding": "gzip",
+      },
+    }));
+  }
+  const withCc = cacheControl ? HttpServerResponse.setHeader(response, "Cache-Control", cacheControl) : response;
+  return shareLargeBody(gz ? HttpServerResponse.setHeader(withCc, "Vary", "Accept-Encoding") : withCc);
+}
 
 /**
  * `response` with a large buffered body sent as slices of that one buffer, read as the client accepts them. Bun copies
@@ -193,8 +226,11 @@ export function shareLargeBody(response: HttpServerResponse.HttpServerResponse):
 
 function snapshotResponse(s: BuiltSnapshot, acceptEncoding: string | undefined, now: number): HttpServerResponse.HttpServerResponse {
   const gzip = acceptsGzip(acceptEncoding);
-  const maxAge = Math.max(0, Math.floor((SNAPSHOT_TTL_MS - (now - s.builtAtMs)) / 1000));
-  return shareLargeBody(HttpServerResponse.raw(gzip ? s.gzip : s.raw, {
+  // Keep a small floor (5 s) during background stale-while-revalidate so CloudFront collapses refreshes instead of stampeding.
+  const remaining = Math.floor((SNAPSHOT_TTL_MS - (now - s.builtAtMs)) / 1000);
+  const maxAge = Math.max(5, remaining);
+  const body = gzip ? s.gzip : (s.raw ?? new Uint8Array(gunzipSync(s.gzip)));
+  return shareLargeBody(HttpServerResponse.raw(body, {
     status: 200, contentType: "application/json",
     headers: { "cache-control": `public, max-age=${maxAge}`, vary: "Accept-Encoding", ...(gzip ? { "content-encoding": "gzip" } : {}) },
   }));
@@ -359,10 +395,11 @@ export function createApp(deps: Deps): App {
       // No worker and nothing to serve: build it here, as without workers.
     }
     const key = cacheKey(path, query);
+    const acceptEncoding = c.headers["accept-encoding"];
     const hit = cache.get(key, nowMs());
-    if (hit) return shareLargeBody(HttpServerResponse.setHeader(hit.response, "Cache-Control", `public, max-age=${Math.floor(hit.remaining / 1000)}`));
+    if (hit) return serveCachedResponse(hit.response, acceptEncoding, `public, max-age=${Math.floor(hit.remaining / 1000)}`);
     const pending = inFlightSnapshots.get(key);
-    if (pending) return shareLargeBody(yield* Deferred.await(pending));
+    if (pending) return serveCachedResponse(yield* Deferred.await(pending), acceptEncoding);
     const deferred = yield* Deferred.make<HttpServerResponse.HttpServerResponse, unknown>();
     inFlightSnapshots.set(key, deferred);
     return yield* next.pipe(
@@ -370,6 +407,7 @@ export function createApp(deps: Deps): App {
         // Cache only the encoded JSON, never a one-shot stream or the per-request headers.
         if (result.body._tag !== "Uint8Array") return result;
         const response = HttpServerResponse.raw(result.body.body, { status: result.status, contentType: "application/json" });
+        maybeAttachGzip(response);
         storeSnapshot(cache, key, { at: nowMs(), response });
         return HttpServerResponse.setHeader(response, "Cache-Control", "public, max-age=15");
       }),
@@ -377,7 +415,7 @@ export function createApp(deps: Deps): App {
         Effect.andThen(Deferred.done(deferred, exit)),
       )),
       // Last: waiters share the buffered response, and each request sends its own stream over it.
-      Effect.map(shareLargeBody),
+      Effect.map((response) => serveCachedResponse(response, acceptEncoding)),
     );
   })).layer;
 
@@ -426,11 +464,23 @@ export function createApp(deps: Deps): App {
     const watch = taskHandler((c) => {
       publicRead(c);
       const scope = parseScope(c.query.get("scope") ?? undefined);
-      const items = watchItems(ctx, scope);
-      if (c.query.get("format") === "rss") {
-        return new Response(watchRss(ctx.config.siteOrigin, scope, items), { headers: { "Content-Type": "application/rss+xml; charset=utf-8", "Cache-Control": "public, max-age=60" } });
+      const format = c.query.get("format") === "rss" ? "rss" : "json";
+      const filter = parseWatchFilter(c.query, format);
+      const all = watchItems(ctx, scope, filter);
+      if (format === "rss") {
+        return new Response(watchRss(ctx.config.siteOrigin, scope, all, filter.limit), { headers: { "Content-Type": "application/rss+xml; charset=utf-8", "Cache-Control": "public, max-age=60" } });
       }
-      return jsonResponse({ generated_at: iso(ctx.now()), scope, items }, { headers: { "Cache-Control": "public, max-age=60" } });
+      const page = paginateWatchItems(all, filter);
+      return jsonResponse(
+        {
+          generated_at: iso(ctx.now()),
+          scope,
+          items: page.items,
+          next_cursor: page.next_cursor,
+          total_matching: page.total_matching,
+        },
+        { headers: { "Cache-Control": "public, max-age=60" } },
+      );
     });
 
     // ---- MCP (ADRs 0029, 0041): public reads and bearer-only questions and bug filing ----------------

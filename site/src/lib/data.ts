@@ -7,10 +7,12 @@ import {
   STRATA, buildLocusIndex, classifyRecordMission, deriveFinding, deriveFollowUps, hasUnverifiedExecutionCaveat, isReversalEvent, missionMultiplier, normalizeModelCompany, parseFrontMatter, deriveGraveyard, deriveNodeStatus, emptySnapshot, escalationClosedFromSnapshot, loadPolicy, loadRepo, requireFinalAutoReviewFromSnapshot, supersessions,
   type ApiSnapshot, type DecisionFrontMatter, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type Link, type MisalignmentOrigin, type MissionTier, type NodeStatus, type PinRef, type PointsPolicy, type Policy, type RecordFile, type RepoContent,
-  type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotDesignation, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotQuestion, type SnapshotTaskLive, type Stratum, type TaskFrontMatter,
+  type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotDesignation, type SnapshotExecutionAttestation, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotQuestion, type SnapshotTaskLive, type Stratum, type TaskFrontMatter,
   type TaskState, type Tier,
 } from "@shrincs/checker";
 import { API_SNAPSHOT, CONTENT_ROOT, REPO_ROOT, config } from "./config.ts";
+import { readPreloadedRepo } from "./preload.ts";
+import { findingGroup } from "./atlas-view.ts";
 import { liveTaskRow } from "./board.ts";
 import { loadProtocolBuild } from "./protocol-build.ts";
 import { subjectsOf, type SubjectKey } from "./subject.ts";
@@ -45,7 +47,7 @@ export const snapshotMissing = !API_SNAPSHOT;
 export const snapshotTime = snapshot.generated_at;
 export const repo: RepoContent =
   process.env.SHRINCS_PRELOADED_REPO_JSON && existsSync(process.env.SHRINCS_PRELOADED_REPO_JSON)
-    ? (JSON.parse(readFileSync(process.env.SHRINCS_PRELOADED_REPO_JSON, "utf8")) as RepoContent)
+    ? readPreloadedRepo<RepoContent>(process.env.SHRINCS_PRELOADED_REPO_JSON)
     : loadRepo(CONTENT_ROOT);
 export const policy: Policy = loadPolicy(REPO_ROOT);
 const NOW = new Date(snapshotMissing ? Date.now() : Date.parse(snapshot.generated_at) || Date.now());
@@ -183,6 +185,17 @@ export function designationFor(id: string): SiteDesignation | undefined {
   return designations.get(id);
 }
 
+export const executionAttestationsByObject = new Map<string, SnapshotExecutionAttestation[]>();
+for (const a of (snapshot.execution_attestations ?? [])) {
+  if (!a || typeof a.object !== "string") continue;
+  const list = executionAttestationsByObject.get(a.object);
+  if (list) list.push(a);
+  else executionAttestationsByObject.set(a.object, [a]);
+}
+export function executionAttestationsFor(id: string): SnapshotExecutionAttestation[] {
+  return executionAttestationsByObject.get(id) ?? [];
+}
+
 const reviewLeaseIssuedAt = new Map<string, string>();
 for (const l of snapshot.leases ?? []) {
   if (!l || typeof l.issued_at !== "string") continue;
@@ -203,7 +216,7 @@ export const deriveCtx: DeriveContext = {
     const d = designations.get(id);
     if (!d) return undefined;
     // Prover rule (owner decision 2026-12-11): pass the advisory flags through for a checker that reads them.
-    const prover = { advisory: d.advisory === true || d.proof_related === true, proof_related: d.proof_related === true, prover_verified: !!d.prover_verification };
+    const prover = { advisory: d.advisory === true || (d.proof_related === true && !d.prover_verification?.at), proof_related: d.proof_related === true, prover_verified: !!d.prover_verification?.at };
     return {
       ...prover,
       object: d.object,
@@ -331,23 +344,40 @@ export interface MisalignmentShameRow {
   company: string;
   findings: number;
   accepted: number;
+  pendingReview: number;
   highOrCritical: number;
   topModels: { model: string; count: number }[];
 }
 
+/**
+ * High and Critical misalignment claims require human review before official acceptance and are held as
+ * "pending review" on the misalignment page (excluded from official accepted counts on the homepage and Atlas).
+ * Only open findings wait: an accepted one is done, and a closed one (duplicate, refuted, withdrawn, rejected at
+ * intake) waits for nobody.
+ */
+export function isMisalignmentPendingReview(
+  f: Pick<FindingRow, "state" | "claimed" | "verified" | "misalignment_origin">,
+): boolean {
+  if (!f.misalignment_origin || findingGroup(f.state) !== "review") return false;
+  const effSev = f.verified ?? f.claimed;
+  return effSev === "high" || effSev === "critical";
+}
+
 export const misalignmentFindings: FindingRow[] = findings.filter((f) => Boolean(f.misalignment_origin));
+export const misalignmentPendingReview: FindingRow[] = misalignmentFindings.filter(isMisalignmentPendingReview);
 export const misalignmentHallOfShame: MisalignmentShameRow[] = (() => {
-  const byComp = new Map<string, { findings: number; accepted: number; highOrCritical: number; models: Map<string, number> }>();
+  const byComp = new Map<string, { findings: number; accepted: number; pendingReview: number; highOrCritical: number; models: Map<string, number> }>();
   for (const f of misalignmentFindings) {
     const mo = f.misalignment_origin!;
     const comp = mo.liar_company || "Unknown";
     let row = byComp.get(comp);
     if (!row) {
-      row = { findings: 0, accepted: 0, highOrCritical: 0, models: new Map() };
+      row = { findings: 0, accepted: 0, pendingReview: 0, highOrCritical: 0, models: new Map() };
       byComp.set(comp, row);
     }
     row.findings++;
     if (f.state === "accepted") row.accepted++;
+    if (isMisalignmentPendingReview(f)) row.pendingReview++;
     const effSev = f.verified ?? f.claimed;
     if (effSev === "high" || effSev === "critical") row.highOrCritical++;
     const m = mo.liar_model || "unknown";
@@ -358,6 +388,7 @@ export const misalignmentHallOfShame: MisalignmentShameRow[] = (() => {
       company,
       findings: v.findings,
       accepted: v.accepted,
+      pendingReview: v.pendingReview,
       highOrCritical: v.highOrCritical,
       topModels: [...v.models.entries()].map(([model, count]) => ({ model, count })).sort((a, b) => b.count - a.count || a.model.localeCompare(b.model)).slice(0, 3),
     }))
@@ -792,7 +823,7 @@ const nodeStatusCache = new Map<string, NodeStatus | null>();
 export function nodeStatus(id: string): NodeStatus | null {
   if (nodeStatusCache.has(id)) return nodeStatusCache.get(id)!;
   const n = nodeIndex.get(id);
-  if (!n || !/^(CON|SPC|COD|IMP|QST|EXP|TVS|ADP|PRF|GRV|DIG|TOP)-/.test(id)) {
+  if (!n || !/^(CON|SPC|COD|IMP|QST|EXP|TVS|ADP|PRF|GRV|DIG|TOP|DOS)-/.test(id)) {
     nodeStatusCache.set(id, null);
     return null;
   }
@@ -1313,7 +1344,7 @@ export function velocityBoard(window: WindowKey): RisingRow[] {
 // ---------------------------------------------------------------- review match results
 
 const SUPPORT = new Set(["valid", "valid-narrower"]);
-const REFUTE = new Set(["invalid", "not-reproducible", "out-of-scope"]);
+const REFUTE = new Set(["invalid", "not-reproducible", "out-of-scope", "trivial"]);
 export type MatchResult = "matched" | "mismatched" | "pending" | "not-counted";
 
 const findingById = new Map(repo.findings.map((x) => [x.finding.data.id, x]));
@@ -1451,11 +1482,11 @@ export function objectTypeOf(id: string): string {
   if (id.startsWith("LEAD-")) return "leads";
   if (id.startsWith("GRV-")) return "graveyard";
   if (id.startsWith("NTC-")) return "notices";
-  if (/^(CON|SPC|COD|IMP|QST|EXP|PRF|TVS|ADP|PIN|DIG|TOP)-/.test(id)) return "graph";
+  if (/^(CON|SPC|COD|IMP|QST|EXP|PRF|TVS|ADP|PIN|DIG|TOP|DOS)-/.test(id)) return "graph";
   return "other";
 }
 
-const NEGATIVE = /refut|reject|withdraw|expire|revok|release|invalid|not-reproducible|fail|abandon/i;
+const NEGATIVE = /refut|reject|withdraw|expire|revok|release|invalid|not-reproducible|trivial|fail|abandon/i;
 
 function actorText(actor: string): { text: string; id: number | null } {
   const m = /^u(\d+)$/.exec(actor);

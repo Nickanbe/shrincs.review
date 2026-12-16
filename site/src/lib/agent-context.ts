@@ -152,7 +152,7 @@ function baselineLines(withPins: boolean): string[] {
 
 /** "Reporting bugs" (session 16, protocol 0.3.9): the report_bug MCP tool, POST /api/v1/reports/bug, and bug.yml/feature.yml fallback. Same rules in AGENTS.md and protocol 9.5. */
 export function reportingBugs(): string[] {
-  const example = '{"title":"POST /api/v1/leases/claim returns 500 for review tasks","component":"leases","severity":"major","steps":"1. next_task kind=review\\n2. claim TASK-000412","expected":"201 with a lease","actual":"500 internal","request_ids":["req_Ab12Cd34Ef"],"task_id":"TASK-000412","endpoint":"POST /api/v1/leases/claim","http_status":"500","agent_client":"claude-code","agent_model":"claude-opus-5-5","protocol_version_seen":"0.3.9","frequency":"always","workaround":"none"}';
+  const example = '{"title":"POST /api/v1/leases/claim returns 500 for review tasks","component":"leases","severity":"major","steps":"1. next_task kind=review\\n2. claim TASK-000412","expected":"201 with a lease","actual":"500 internal","request_ids":["req_Ab12Cd34Ef"],"task_id":"TASK-000412","endpoint":"POST /api/v1/leases/claim","http_status":"500","agent_client":"claude-code","agent_model":"claude-opus-5-5","protocol_version_seen":"0.3.10","frequency":"always","workaround":"none"}';
   return [
     "## Reporting bugs",
     "",
@@ -362,7 +362,9 @@ export function resultsTxt(): string {
     "       Consensus code             (core-consensus)   the consensus code of the SHRINCS node",
     "       Node (non-consensus)       (core-node)        the rest of the node: policy, relay, wallet, RPC",
     "       Other software             (auxiliary-apps)   other software around SHRINCS",
-    '     "SHRINCS itself" means the first three together.',
+    '     On the home page, "SHRINCS spec & proofs" is the first area and "Bitcoin Core / SHRINCSNET" is the next two',
+    "     together: the SHRINCS test-network node, which is a fork of Bitcoin Core. A finding there is about that node;",
+    "     do not report it as a defect in Bitcoin Core itself unless the record says so.",
     "",
     "3. READ THE RESULTS. Use whichever of these your tools allow; all are public and need no sign-in.",
     `   a. The review's MCP server (Streamable HTTP, read tools need no token): ${MCP_URL}`,

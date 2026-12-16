@@ -1,6 +1,7 @@
 // ApiSnapshot producer (REQ-604, REQ-612, REQ-1303), content-addressed export, REQ-614 rebuild, intake HTML (REQ-1211).
 import { guardrailStats } from "./guardrail.ts";
 import { allDesignations, replayAutoReview } from "./autoreview.ts";
+import { allExecutionAttestations, replayExecutionAttestation } from "./attestations.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deriveFollowUps, effectiveKeyring, followUpViews, minisignVerifyKeyring, protocolDate, type ApiSnapshot, type SnapshotFollowUp, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
@@ -16,7 +17,7 @@ import { decodeSqlRows, runSqlRead } from "./sqlite-reads.ts";
 import { readLedgerEntries } from "./ledger-reads.ts";
 import { publicPerson, type PersonRow } from "./people.ts";
 import { ANSWERED_RETIRED, ANSWER_REVERTED, ESCALATION_SUFFIX, FOLLOW_UP_RESTORED, ROUND_SUPERSEDED, readTaskSummaries, bumpCounter, closedEscalations, importRepo, repairTaskCounters, requireFinalAutoReview } from "./tasks.ts";
-import { FOCUS_SUFFIX, QUESTION_OP, QUESTION_SUFFIX, restoreAskTask, restoreSecondLook, snapshotSection } from "./implementers.ts";
+import { FOCUS_SUFFIX, FOCUS_SYNTHESIS_SUFFIX, QUESTION_OP, QUESTION_SUFFIX, restoreAskTask, restoreFocusSynthesisTask, restoreSecondLook, snapshotSection } from "./implementers.ts";
 import { mirrorSnapshotData } from "./mirror-feedback.ts";
 import { readResearchBoard } from "./research.ts";
 import { QUEUE_OP, REVIEW_OP, questionViews } from "./questions.ts";
@@ -178,7 +179,12 @@ export const readLeases = Effect.fn("Leases.read")(function* (selection: LeaseSe
     arr.push(r.pr_url);
   }
   const notesByLease = new Map<string, { type: string; at: string; content: string }[]>();
-  const notes = "id" in selection ? [] : yield* decodeNotes(yield* sql`SELECT lease, type, at, content FROM notes WHERE ${selected} ORDER BY lease, seq`);
+  // The HTTP snapshot (`recentSince`) spans tens of thousands of historical closed leases whose notes are never rendered
+  // by the static site; keep notes for active leases (and keep all notes in `all` exports and `active`/`graceSince` reads).
+  const notesWhere = "recentSince" in selection
+    ? sql`lease IN (SELECT id FROM leases WHERE state = 'active')`
+    : selected;
+  const notes = "id" in selection ? [] : yield* decodeNotes(yield* sql`SELECT lease, type, at, content FROM notes WHERE ${notesWhere} ORDER BY lease, seq`);
   for (const r of notes) {
     let arr = notesByLease.get(r.lease);
     if (!arr) { arr = []; notesByLease.set(r.lease, arr); }
@@ -274,6 +280,7 @@ export const readSnapshot = Effect.fn("Snapshot.read")(function* (source: Ctx, a
     require_final_auto_review: requireFinalAutoReview(ctx),
     implementer: snapshotSection(ctx) as unknown as ApiSnapshot["implementer"],
     designations: allDesignations(ctx) as unknown as ApiSnapshot["designations"],
+    execution_attestations: allExecutionAttestations(ctx),
     questions: questionViews(ctx),
     research: yield* readResearchBoard(ctx),
     guardrails: guardrailStats(ctx),
@@ -382,6 +389,14 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
                 suppressed.add(db);
                 try {
                   restoreAskTask(ctx, e.object, d);
+                } finally {
+                  suppressed.delete(db);
+                }
+              }
+              if (String(d.subject ?? "").endsWith(FOCUS_SYNTHESIS_SUFFIX)) {
+                suppressed.add(db);
+                try {
+                  restoreFocusSynthesisTask(ctx, e.object, d);
                 } finally {
                   suppressed.delete(db);
                 }
@@ -560,6 +575,7 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
               break;
             default:
               if (replayAutoReview(ctx, e)) break; // ADR 0035: designations, confirmations, clears
+              if (replayExecutionAttestation(ctx, e)) break; // Closed-loop offline runner attestations
               if (replayWindow(ctx, e)) break; // ADR 0041: promotions, the first trim, flags cleared
               if (replayGraveyardMissionAudit(ctx, e)) break;
               continue;
