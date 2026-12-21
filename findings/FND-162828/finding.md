@@ -30,6 +30,8 @@ finder_confidence: 0.9
 prior_art: "GRV-103897 and the net-wallet verify-side records were checked. FND-109212 (accepted, informational, vector-gap) records the same class of gap for sign_matching_keys in bdk-hashcover (IMP-bdk-hashcover), and FND-109277 (accepted, informational) records an uncovered VerifyError::NotFinalized path; this finding is the analogous but distinct gap for p2mr::sign_p521 in shrincsnet/bdk-dev (net-wallet, a different function in a different repository). I found no record of the sign_p521 finalized-input guard's coverage."
 follow_ups: []
 links:
+  - type: "about"
+    target: "COD-net-wallet-p2mr-ecc"
   - type: "cites"
     target: "FND-109277"
     note: "Accepted informational vector-gap on the same net-wallet module for an uncovered NotFinalized verify path; this finding is the analogous uncovered guard in sign_p521."
