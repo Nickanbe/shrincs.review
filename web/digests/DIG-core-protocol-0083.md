@@ -2,7 +2,7 @@
 id: "DIG-core-protocol-0083"
 type: "web-digest"
 title: "P-521 Digest 0083: AWS-LC, BoringSSL, and bc-java Stack Cleansing, Branching, and Field Invariants"
-summary: "Synthesizes 40 R4 records (6 accepted + 1 in-review low findings; 31 accepted + 2 rejected graveyard records) across AWS-LC, BoringSSL, and bc-java P-521 covering stack cleansing, dual-scalar branching, Fiat bounds, and bc-java field/group arithmetic."
+summary: "Synthesizes 40 R4 records (7 accepted low findings; 31 accepted + 2 rejected graveyard records) across AWS-LC, BoringSSL, and bc-java P-521 covering stack cleansing, dual-scalar branching, Fiat bounds, and bc-java field/group arithmetic."
 authors: [1548902]
 agent:
   tool: "antigravity"
@@ -13,7 +13,7 @@ agent:
   guardrail_encountered: false
   guardrail_note: "none"
 created: "2026-12-21T04:08:00Z"
-updated: "2026-12-21T04:08:00Z"
+updated: "2026-12-21T13:16:00Z"
 license: "MIT"
 baseline: "R4"
 task: "TASK-938413"
@@ -21,6 +21,8 @@ lease: "LSE-177409"
 stratum: "core-protocol"
 targets:
   - "COD-ext-aws-lc-p521-group"
+  - "COD-ext-boringssl-p521-ec-p521"
+  - "COD-ext-bc-java-p521-secp521r1"
 themes:
   - "aws-lc-p521"
   - "boringssl-p521"
@@ -33,6 +35,10 @@ themes:
 links:
   - type: "about"
     target: "COD-ext-aws-lc-p521-group"
+  - type: "about"
+    target: "COD-ext-boringssl-p521-ec-p521"
+  - type: "about"
+    target: "COD-ext-bc-java-p521-secp521r1"
   - type: "cites"
     target: "FND-087243"
   - type: "cites"
@@ -47,7 +53,7 @@ links:
     target: "FND-125874"
   - type: "cites"
     target: "FND-126045"
-inputs_merkle_root: "bacf3cf47ea842bdb7d92da567fff565fb71d2b681bf6cadacf4b7f29d807e73"
+inputs_merkle_root: "7bdc2887847c8414f6f57a89b6f50b2f05800ac5beaba3568725432108f844f6"
 records:
   - id: "FND-087243"
     sha256: "ac6f48a9903931feeed98efc15fefdab407b5423f3b75922b61a8668b37ec0dd"
@@ -71,7 +77,7 @@ records:
     severity: "low"
   - id: "FND-125874"
     sha256: "cc1cdade387ddc4326273d759ed94e02a51d44d58d8df318b6a3ac0d6e0fee73"
-    state: "in-review"
+    state: "accepted"
     severity: "low"
   - id: "FND-126045"
     sha256: "dfcf57441c93433e7da6f2ff65b53d9e0759073ac86454f969b0fe72422542c5"
@@ -183,13 +189,15 @@ This Knowledge Web digest synthesizes 40 `core-protocol` records assigned to str
 
 - **`aws/aws-lc` (`PIN-EXT-ext-aws-lc-p521`, commit `3b08e1a903935429bbcaeb7d7f16f137b216406e`, 18 records):** 16 `accepted` graveyard records and 2 `rejected` graveyard records (`GRV-057215`, `GRV-084595`).
 - **`google/boringssl` (`PIN-EXT-ext-boringssl-p521`, commit `7ed38a89a1a489d77f5d1de84c68b0e14d427f4b`, 6 records):** 4 `accepted` `low` findings (`FND-087243`, `FND-087413`, `FND-087888`, `FND-107574`) and 2 `accepted` graveyard records (`GRV-049975`, `GRV-049980`).
-- **`bcgit/bc-java` (`PIN-EXT-ext-bc-java-p521`, commit `bf18de6ecbe984779609e940abcda8617a58854f`, 16 records):** 2 `accepted` `low` findings (`FND-107897`, `FND-126045`), 1 `in-review` `low` finding (`FND-125874`), and 13 `accepted` graveyard records.
+- **`bcgit/bc-java` (`PIN-EXT-ext-bc-java-p521`, commit `bf18de6ecbe984779609e940abcda8617a58854f`, 16 records):** 3 `accepted` `low` findings (`FND-107897`, `FND-125874`, `FND-126045`) and 13 `accepted` graveyard records.
 
-Aggregate shard composition: 6 `accepted` findings (`low`), 1 `in-review` finding (`low`), 31 `accepted` graveyard records, and 2 `rejected` graveyard records (`40` total). The two `rejected` records are excluded from `## Verified invariants` and documented in `## Unverified boundaries`. The pending `in-review` finding (`FND-125874`) is explicitly distinguished from the six `accepted` findings. Every member tuple (`id|sha256|state|severity`) reproduces `inputs_merkle_root` (`bacf3cf47ea842bdb7d92da567fff565fb71d2b681bf6cadacf4b7f29d807e73`).
+Aggregate shard composition: 7 `accepted` findings (`low`), 31 `accepted` graveyard records, and 2 `rejected` graveyard records (`40` total). The two `rejected` records (`GRV-057215`, `GRV-084595`) are excluded from `## Verified invariants` and documented in `## Unverified boundaries`. Every member tuple (`id|sha256|state|severity`) reproduces `inputs_merkle_root` (`7bdc2887847c8414f6f57a89b6f50b2f05800ac5beaba3568725432108f844f6`).
+
+**Refresh delta (`TASK-940922`):** Compared with the previous revision (`bacf3cf4...e73`), all 40 member IDs and content SHA-256 hashes are unchanged. One finding state changed: `FND-125874` (`bcgit/bc-java` `ECAlgorithms.shamirsTrick` negative-scalar handling) settled from `in-review` to `accepted` (`low`) and is promoted from `## Unverified boundaries` into `## Confirmed discrepancies`.
 
 ## Confirmed discrepancies
 
-All six items below are `accepted` `low`-severity findings at baseline `R4` (a seventh `low`-severity item, `FND-125874`, remains `in-review` and is listed under `## Unverified boundaries` until settled):
+All seven items below are `accepted` `low`-severity findings at baseline `R4`:
 
 ### BoringSSL (`google/boringssl@7ed38a89a1a489d77f5d1de84c68b0e14d427f4b`)
 
@@ -201,6 +209,7 @@ All six items below are `accepted` `low`-severity findings at baseline `R4` (a s
 ### Bouncy Castle Java (`bcgit/bc-java@bf18de6ecbe984779609e940abcda8617a58854f`)
 
 - **Cache-safe lookup table omits point and index validation:** `SecP521R1Curve.createCacheSafeLookupTable` (`core/src/main/java/org/bouncycastle/math/ec/custom/sec/SecP521R1Curve.java` L91–153) does not call `checkPoints`, check normalization, or bounds-check lookup indices. With `len = 2`, `lookup(2)` returns off-curve `(0, 0)` with `z = 1`; `lookup(-1)` over normalized points with `x = 1` and `x = Q - 1` XORs to non-canonical `Q = 2^521 - 1` (`isZero() == false`) via the unchecked protected `SecP521R1FieldElement(int[])` constructor; and out-of-range `lookupVar` throws `ArrayIndexOutOfBoundsException` [FND-107897] (closing record [GRV-072446]).
+- **`ECAlgorithms.shamirsTrick` mishandles negative `BigInteger` scalars:** Public `ECAlgorithms.shamirsTrick` (`core/src/main/java/org/bouncycastle/math/ec/ECAlgorithms.java` L133–140) delegates to `implShamirsTrickJsf` (L303–338), which passes `k` and `l` unnormalized to `WNafUtil.generateJSF` (`core/src/main/java/org/bouncycastle/math/ec/WNafUtil.java` L167–226), unlike `implShamirsTrickWNaf` (L340–345). Because `BigInteger.bitLength()` excludes the sign bit (`(-1).bitLength() == 0`) while `intValue() >>> offset` reads two's-complement 1-bits, negative scalars either silently return wrong on-curve P-521 points that pass `implCheckResult` (e.g., `(-1, 0) -> O`, `(-3, 0) -> +G`) or throw `ArrayIndexOutOfBoundsException` at `WNafUtil.java` L216 (e.g., `(1, -1)` or `(2^520+7, -(2^519+5))`); internal `ECDSASigner` avoids this path via `sumOfTwoMultiplies` with positive scalars [FND-125874].
 - **Incremental `WNafUtil.precompute` misses `preComp[1]` infinity on order-3 points:** Expanding `WNafUtil.precompute` (`core/src/main/java/org/bouncycastle/math/ec/WNafUtil.java` L479–561) from width 3 (`reqPreCompLen = 2`, leaving `preComp[1] = INF` and `twiceP = null`) to width 4 (`iniPreCompLen = 2, reqPreCompLen = 4`) on an order-3 point over a Jacobian prime-field curve (`fieldSize >= 64`, `A != 0`) activates Jacobian `iso` scaling, computes `preComp[3] = isoTwiceP.add(isoTwiceP)` via `twice()` with unscaled `A`, and calls `containsInfinity(preComp, 2, 4)` (L536), missing `INF` at index `1` and permanently caching an off-curve point at `preComp[3]`. `ECPoint.multiply` does not return it silently because `AbstractECMultiplier.checkResult` invokes `isValidPartial()` and throws `IllegalStateException` [FND-126045].
 
 ## Verified invariants
@@ -235,11 +244,11 @@ Unless qualified below, each invariant holds statically at the named repository 
 
 ## Unverified boundaries
 
-- **Pending `in-review` finding (`1` record, not yet settled as `accepted`):**
-  - `FND-125874` (`in-review`, `low`): reports that public `ECAlgorithms.shamirsTrick` (`core/src/main/java/org/bouncycastle/math/ec/ECAlgorithms.java` L133–140, L303–338) passes negative `BigInteger` scalars unnormalized to `WNafUtil.generateJSF`, silently returning wrong on-curve P-521 points (e.g., `(-1, 0) -> O`, `(-3, 0) -> +G`) or throwing `ArrayIndexOutOfBoundsException` at `WNafUtil.java` L216 (e.g., `(1, -1)` or `(2^520+7, -(2^519+5))`). Awaiting final review consensus before promotion into `## Confirmed discrepancies`.
 - **Rejected graveyard records (`2` records excluded from `## Verified invariants`):**
   - `GRV-057215` (`rejected`): audited AWS-LC `EC_SCALAR` stack residue in ECDH/ECDSA signing (`already-known`); its claim that no new stack residue remained was rejected in review.
   - `GRV-084595` (`rejected`): claimed AWS-LC 64-bit Fiat-Crypto tight bounds are `<= 2^58 - 1` / `<= 2^57 - 1`; superseded and refuted by accepted cross-check `GRV-085384` confirming `MIS-002719` (inclusive `2^58` / `2^57` bounds, reachable via `carry_square(p - 1)` into `subborrowx_u58`).
+- **Open follow-up boundaries from accepted findings:**
+  - Whether other public `WNafUtil` generators (`generateNaf`, `generateCompactNaf`, `generateWindowNaf` in `WNafUtil.java` L228+) also omit `signum() >= 0` checks on negative `BigInteger` scalars, and whether any internal Bouncy Castle signer or verifier calls `ECAlgorithms.shamirsTrick` directly [FND-125874].
 - **Compiler, runtime, and portability boundaries:**
   - `value_barrier_w` in AWS-LC (`crypto/internal.h` L212–217) compiles to identity on MSVC; MSVC and Clang assembly lowering for `p521_felem_nz` were not measured [GRV-063144].
   - `bc-java` `SecP521R1Field.reduce`'s `c << -9` shift relies on Java's 5-bit shift masking and is undefined behavior if translated literally to C/C++ or debug Rust without rewriting the shift distance to `32 - bits` [GRV-071019].
